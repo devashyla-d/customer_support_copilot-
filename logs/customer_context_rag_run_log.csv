@@ -1,0 +1,6 @@
+timestamp,customer_id,customer_context_retrieved,retrieved_document_names,retrieved_chunk_numbers,question,response
+2026-10-23T14:08:11.100157-04:00,C0001,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,7; 1; 2; 5; 3,Can this customer get a refund,NO_EVIDENCE
+2026-10-23T14:11:35.185094-04:00,C0001,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,1; 7; 3; 2; 5,What refund policy applies to this customer?,"According to the information provided, the customer Aria Garcia is on a Contract-specific refund policy type. Therefore, the refund policy applied to this customer would be determined by the specific terms of their contract, which should be retrieved and reviewed for precise details. If the exact terms are not available in the provided documents, it would require escalation for further clarification."
+2026-10-23T14:13:48.971563-04:00,x0001,False,,,What refund policy applies to this customer?,NO_EVIDENCE
+2026-10-23T14:39:06.689584-04:00,,False,,,whats the weather today,NO_EVIDENCE
+2026-10-23T14:40:34.943696-04:00,C0011,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,1; 9,what is this customer account status,"The account status for Customer ID C0011, Layla Patel, is Suspended."

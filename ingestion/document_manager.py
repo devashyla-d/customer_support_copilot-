@@ -6,7 +6,7 @@ import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS_DIR = PROJECT_ROOT / "data" / "documents"
-REGISTRY_PATH = PROJECT_ROOT / "data" / "structured" / "document_registry.csv"
+REGISTRY_PATH = PROJECT_ROOT / "data" / "structured" / "upload_registry.csv"
 REGISTRY_COLUMNS = ["document_name", "file_type", "upload_timestamp", "status"]
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
 
@@ -14,7 +14,32 @@ SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
 def _ensure_registry() -> None:
     REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
     if not REGISTRY_PATH.exists():
-        pd.DataFrame(columns=REGISTRY_COLUMNS).to_csv(REGISTRY_PATH, index=False)
+        existing_documents = []
+        if DOCUMENTS_DIR.is_dir():
+            for document_path in sorted(DOCUMENTS_DIR.iterdir()):
+                if (
+                    not document_path.is_file()
+                    or document_path.suffix.lower() not in SUPPORTED_EXTENSIONS
+                    or document_path.stat().st_size == 0
+                ):
+                    continue
+
+                upload_timestamp = datetime.fromtimestamp(
+                    document_path.stat().st_mtime
+                ).astimezone().isoformat(timespec="seconds")
+                existing_documents.append(
+                    {
+                        "document_name": document_path.name,
+                        "file_type": document_path.suffix.lower().lstrip("."),
+                        "upload_timestamp": upload_timestamp,
+                        "status": "Active",
+                    }
+                )
+
+        pd.DataFrame(existing_documents, columns=REGISTRY_COLUMNS).to_csv(
+            REGISTRY_PATH,
+            index=False,
+        )
 
 
 def save_document(uploaded_file):

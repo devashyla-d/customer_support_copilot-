@@ -5,7 +5,7 @@ import streamlit as st
 import requests
 import pandas as pd
 
-from config import MODEL_NAME
+from config import MODEL_NAME, RAG_TOP_K
 from embeddings.embedding_service import (
     generate_embeddings_for_document,
     get_embedding_inventory,
@@ -13,7 +13,7 @@ from embeddings.embedding_service import (
 from llm.ollama_client import generate_response_stream
 from ingestion.chunker import chunk_document, get_saved_chunks, read_document_text, save_chunks
 from ingestion.document_manager import get_document_inventory, save_document
-from logs.logger import log_interaction, log_rag_interaction
+from logs.logger import log_customer_rag_interaction, log_interaction
 from rag.rag_service import answer_question
 from vectordb.chroma_service import (
     get_collection_inventory,
@@ -39,7 +39,12 @@ prompt_file = Path(__file__).resolve().parent / "prompts" / "system_prompt.txt"
 system_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.is_file() else ""
 
 st.header("Customer Support Copilot")
-st.caption("Answers are grounded in retrieved support-document chunks.")
+st.caption("Answers use this customer's account context and relevant support documents.")
+customer_id = st.text_input(
+    "Customer ID (Optional)",
+    help="Provide a Customer ID for customer-specific questions.",
+    key="rag_customer_id",
+)
 rag_question = st.text_area(
     "Enter your question",
     height=120,
@@ -51,16 +56,73 @@ if st.button("Ask", key="ask_rag_question"):
         st.warning("Enter a question to ask.")
     else:
         try:
-            with st.spinner("Retrieving evidence and generating an answer..."):
-                result = answer_question(rag_question, top_k=5)
+            st.subheader("Answer")
+            answer_placeholder = st.empty()
+            answer_chunks = []
 
-            log_rag_interaction(
+            def display_answer_chunk(chunk: str) -> None:
+                answer_chunks.append(chunk)
+                answer_placeholder.markdown("".join(answer_chunks))
+
+            with st.spinner("Retrieving evidence and generating an answer..."):
+                result = answer_question(
+                    rag_question,
+                    customer_id=customer_id.strip() or None,
+                    top_k=RAG_TOP_K,
+                    on_chunk=display_answer_chunk,
+                )
+
+            log_customer_rag_interaction(
+                customer_id.strip(),
+                result["customer_context"] is not None,
                 rag_question.strip(),
                 result["sources"],
-                result["answer"],
-            )
-            st.subheader("Answer")
-            st.write(result["answer"])
+				result["answer"],
+			)
+
+            st.subheader("Customer Context")
+            context = result["customer_context"]
+            if not customer_id.strip():
+                st.info("Not Provided")
+            elif context is None:
+                st.info("No customer was found for this ID.")
+            else:
+                account_rows = [
+                    {
+                        "Customer Name": context.customer_name,
+                        "Customer Segment": context.customer_segment,
+                        "Account ID": account.account_id,
+                        "Account Status": account.account_status,
+                        "Product": account.product_name,
+                        "Plan Tier": account.plan_tier,
+                        "Refund Policy Type": account.refund_policy_type,
+                        "Support SLA": account.support_sla,
+                    }
+                    for account in context.accounts
+                ]
+                if account_rows:
+                    st.dataframe(
+                        pd.DataFrame(account_rows),
+                        width="stretch",
+                        hide_index=True,
+                    )
+                else:
+                    st.write(
+                        {
+                            "Customer Name": context.customer_name,
+                            "Customer Segment": context.customer_segment,
+                            "Account Status": None,
+                            "Product": None,
+                            "Plan Tier": None,
+                            "Refund Policy Type": None,
+                            "Support SLA": None,
+                        }
+                    )
+                st.caption(
+                    f"Recent ticket records included in context: {len(context.tickets)}"
+                )
+
+            answer_placeholder.markdown(result["answer"])
 
             st.subheader("Sources")
             if result["sources"]:
@@ -83,8 +145,9 @@ if st.button("Ask", key="ask_rag_question"):
                 else:
                     st.code(result["debug_prompt"], language=None)
         except requests.RequestException:
+            answer_placeholder.empty()
             st.error("Unable to reach Ollama")
-        except (FileNotFoundError, OSError, ValueError) as error:
+        except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
             st.error(f"Could not answer from retrieved documents: {error}")
 
 with st.expander("Developer/Test: Direct Phi3 Chat"):

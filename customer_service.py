@@ -1,0 +1,198 @@
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+from config import CUSTOMER_TICKET_CONTEXT_LIMIT
+
+
+DATABASE_PATH = Path(__file__).resolve().parent / "database" / "customer_support.db"
+
+
+@dataclass(frozen=True)
+class AccountContext:
+    account_id: str
+    product_sku: str | None
+    account_status: str | None
+    start_date: str | None
+    renewal_date: str | None
+    licensed_seats: int | None
+    auto_renew_flag: str | None
+    monthly_price: float | None
+    product_name: str | None
+    plan_tier: str | None
+    monthly_list_price: float | None
+    currency_code: str | None
+    product_status: str | None
+    support_sla: str | None
+    refund_policy_type: str | None
+    admin_support_flag: str | None
+    support_region: str | None
+
+
+@dataclass(frozen=True)
+class TicketContext:
+    ticket_id: str
+    account_id: str | None
+    intent_category: str | None
+    severity: str | None
+    channel: str | None
+    opened_at: str | None
+    ticket_status: str | None
+    title: str | None
+    resolution_summary: str | None
+    sentiment: str | None
+
+
+@dataclass(frozen=True)
+class CustomerContext:
+    customer_id: str
+    customer_name: str | None
+    email_address: str | None
+    customer_segment: str | None
+    region: str | None
+    pii_classification: str | None
+    vip_flag: str | None
+    accounts: list[AccountContext]
+    tickets: list[TicketContext]
+
+
+CUSTOMER_CONTEXT_QUERY = """
+SELECT
+    c.customer_id,
+    c.customer_name,
+    c.email_address,
+    c.customer_segment,
+    c.region,
+    c.pii_classification,
+    c.vip_flag,
+    a.account_id,
+    a.product_sku,
+    a.account_status,
+    a.start_date,
+    a.renewal_date,
+    a.licensed_seats,
+    a.auto_renew_flag,
+    a.monthly_price,
+    p.product_name,
+    p.plan_tier,
+    p.monthly_list_price,
+    p.currency_code,
+    p.product_status,
+    e.support_sla,
+    e.refund_policy_type,
+    e.admin_support_flag,
+    e.support_region
+FROM customers AS c
+LEFT JOIN accounts AS a
+    ON a.customer_id = c.customer_id
+LEFT JOIN products AS p
+    ON p.product_sku = a.product_sku
+LEFT JOIN entitlements AS e
+    ON e.account_id = a.account_id
+WHERE c.customer_id = ?
+ORDER BY a.account_id
+"""
+
+TICKET_CONTEXT_QUERY = """
+SELECT
+    ticket_id,
+    account_id,
+    intent_category,
+    severity,
+    channel,
+    opened_at,
+    ticket_status,
+    title,
+    resolution_summary,
+    sentiment
+FROM support_tickets
+WHERE customer_id = ?
+ORDER BY opened_at DESC
+LIMIT ?
+"""
+
+
+def get_customer_context(customer_id: str) -> CustomerContext | None:
+    """Return a customer and related account, product, entitlement, and ticket data."""
+    if not isinstance(customer_id, str) or not customer_id.strip():
+        raise ValueError("customer_id must be a non-empty string.")
+    if not DATABASE_PATH.is_file():
+        raise FileNotFoundError(
+            f"Customer database not found at {DATABASE_PATH}. "
+            "Run database/load_data.py first."
+        )
+
+    try:
+        with closing(sqlite3.connect(DATABASE_PATH)) as connection:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                CUSTOMER_CONTEXT_QUERY,
+                (customer_id.strip(),),
+            ).fetchall()
+            ticket_rows = connection.execute(
+                TICKET_CONTEXT_QUERY,
+                (customer_id.strip(), CUSTOMER_TICKET_CONTEXT_LIMIT),
+            ).fetchall()
+    except sqlite3.OperationalError as error:
+        if "no such table" in str(error).lower():
+            raise RuntimeError(
+                "A required customer-context table is missing. "
+                "Run database/load_data.py first."
+            ) from error
+        raise
+
+    if not rows:
+        return None
+
+    customer_row = rows[0]
+    accounts = [
+        AccountContext(
+            account_id=row["account_id"],
+            product_sku=row["product_sku"],
+            account_status=row["account_status"],
+            start_date=row["start_date"],
+            renewal_date=row["renewal_date"],
+            licensed_seats=row["licensed_seats"],
+            auto_renew_flag=row["auto_renew_flag"],
+            monthly_price=row["monthly_price"],
+            product_name=row["product_name"],
+            plan_tier=row["plan_tier"],
+            monthly_list_price=row["monthly_list_price"],
+            currency_code=row["currency_code"],
+            product_status=row["product_status"],
+            support_sla=row["support_sla"],
+            refund_policy_type=row["refund_policy_type"],
+            admin_support_flag=row["admin_support_flag"],
+            support_region=row["support_region"],
+        )
+        for row in rows
+        if row["account_id"] is not None
+    ]
+    tickets = [
+        TicketContext(
+            ticket_id=row["ticket_id"],
+            account_id=row["account_id"],
+            intent_category=row["intent_category"],
+            severity=row["severity"],
+            channel=row["channel"],
+            opened_at=row["opened_at"],
+            ticket_status=row["ticket_status"],
+            title=row["title"],
+            resolution_summary=row["resolution_summary"],
+            sentiment=row["sentiment"],
+        )
+        for row in ticket_rows
+    ]
+
+    return CustomerContext(
+        customer_id=customer_row["customer_id"],
+        customer_name=customer_row["customer_name"],
+        email_address=customer_row["email_address"],
+        customer_segment=customer_row["customer_segment"],
+        region=customer_row["region"],
+        pii_classification=customer_row["pii_classification"],
+        vip_flag=customer_row["vip_flag"],
+        accounts=accounts,
+        tickets=tickets,
+    )

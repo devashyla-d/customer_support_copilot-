@@ -3,5 +3,6 @@
 cd C:\AI\customer_support_copilot
 .\.venv\Scripts\Activate.ps1
 once executed should see (.venv) beore the prompt
-
+-- reload data when new csv
+.\.venv\Scripts\python.exe database\load_data.py
 num_predict=128 tells Ollama to generate at most 128 new tokens for one response. It doesn’t limit the question or system prompt. A token is a small piece of text, so 128 

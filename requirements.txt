@@ -7,3 +7,4 @@ sentence-transformers
 truststore
 chromadb
 torchvision
+openpyxl ## Excel support
