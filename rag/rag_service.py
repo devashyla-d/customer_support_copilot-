@@ -1,15 +1,20 @@
+from dataclasses import replace
 from collections.abc import Callable
 from pathlib import Path
 
 from config import MODEL_NAME, RAG_MIN_SIMILARITY_SCORE, RAG_TOP_K
 from customer_service import AccountContext, CustomerContext, get_customer_context
+from decision_engine.decision_service import (
+    DecisionResult,
+    NO_EVIDENCE,
+    evaluate_request,
+)
 from llm.ollama_client import generate_response, generate_response_stream
 from vectordb.chroma_service import search_documents
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SYSTEM_PROMPT_PATH = PROJECT_ROOT / "prompts" / "system_prompt.txt"
-NO_EVIDENCE = "NO_EVIDENCE"
 
 RAG_INSTRUCTIONS = """Use both the supplied customer context and retrieved knowledge.
 For customer-specific questions, prefer facts from that customer's context.
@@ -125,10 +130,10 @@ Answer:"""
 
 def answer_question(
     question: str,
-    customer_id: str,
+    customer_id: str | None = None,
     top_k: int = RAG_TOP_K,
     on_chunk: Callable[[str], None] | None = None,
-) -> dict:
+) -> DecisionResult:
     if not isinstance(question, str) or not question.strip():
         raise ValueError("Enter a question to ask.")
     if customer_id is not None and not isinstance(customer_id, str):
@@ -137,40 +142,35 @@ def answer_question(
         raise ValueError("top_k must be at least 1.")
 
     normalized_customer_id = customer_id.strip() if customer_id else ""
+    normalized_customer_id = customer_id.strip() if customer_id else None
     customer_context = (
         get_customer_context(normalized_customer_id)
-        if normalized_customer_id
+        if normalized_customer_id is not None
         else None
     )
-    if normalized_customer_id and customer_context is None:
-        return {
-            "answer": NO_EVIDENCE,
-            "customer_context": None,
-            "sources": [],
-            "debug_prompt": None,
-        }
 
     retrieved = search_documents(question.strip(), top_k=top_k)
-    sources = [
+    knowledge_sources = [
         result
         for result in retrieved
         if result["similarity_score"] >= RAG_MIN_SIMILARITY_SCORE
     ]
+
+    decision = evaluate_request(
+        question=question.strip(),
+        customer_id=normalized_customer_id or None,
+        customer_context=customer_context,
+        knowledge_sources=knowledge_sources,
+    )
+    if decision.decision != "RESPOND":
+        return decision
 
     customer_context_text = (
         _build_customer_context(customer_context)
         if customer_context is not None
         else ""
     )
-    if not customer_context_text and not sources:
-        return {
-            "answer": NO_EVIDENCE,
-            "customer_context": customer_context,
-            "sources": [],
-            "debug_prompt": None,
-        }
-
-    knowledge_context = _build_context(sources)
+    knowledge_context = _build_context(knowledge_sources)
     prompt = _build_prompt(
         question.strip(),
         customer_context_text,
@@ -186,11 +186,13 @@ def answer_question(
         answer = "".join(answer_chunks).strip()
 
     if answer.splitlines() and answer.splitlines()[0].strip() == NO_EVIDENCE:
-        answer = NO_EVIDENCE
+        return replace(
+            decision,
+            decision="NO_EVIDENCE",
+            reason_code="MODEL_NO_EVIDENCE",
+            answer=NO_EVIDENCE,
+            next_step="Add supporting documentation or ask a more specific question.",
+            debug_prompt=prompt,
+        )
 
-    return {
-        "answer": answer or NO_EVIDENCE,
-        "customer_context": customer_context,
-        "sources": sources,
-        "debug_prompt": prompt,
-    }
+    return replace(decision, answer=answer, debug_prompt=prompt)

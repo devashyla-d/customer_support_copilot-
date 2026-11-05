@@ -13,7 +13,12 @@ from embeddings.embedding_service import (
 from llm.ollama_client import generate_response_stream
 from ingestion.chunker import chunk_document, get_saved_chunks, read_document_text, save_chunks
 from ingestion.document_manager import get_document_inventory, save_document
-from logs.logger import log_customer_rag_interaction, log_interaction
+from ingestion.pipeline import process_uploaded_documents
+from logs.logger import (
+    log_customer_rag_interaction,
+    log_decision_interaction,
+    log_interaction,
+)
 from rag.rag_service import answer_question
 from vectordb.chroma_service import (
     get_collection_inventory,
@@ -74,14 +79,32 @@ if st.button("Ask", key="ask_rag_question"):
 
             log_customer_rag_interaction(
                 customer_id.strip(),
-                result["customer_context"] is not None,
+                result.customer_context is not None,
                 rag_question.strip(),
-                result["sources"],
-				result["answer"],
-			)
+                result.knowledge_sources,
+                result.answer,
+            )
+            log_decision_interaction(
+                result.decision,
+                result.reason_code,
+                rag_question.strip(),
+                customer_id.strip() or None,
+                result.sources,
+                result.answer,
+                result.next_step,
+            )
+
+            st.subheader("Decision")
+            st.write(result.decision)
+            st.subheader("Reason Code")
+            st.write(result.reason_code)
+            st.subheader("Answer")
+            answer_placeholder.markdown(result.answer)
+            st.subheader("Next Step")
+            st.write(result.next_step)
 
             st.subheader("Customer Context")
-            context = result["customer_context"]
+            context = result.customer_context
             if not customer_id.strip():
                 st.info("Not Provided")
             elif context is None:
@@ -122,28 +145,33 @@ if st.button("Ask", key="ask_rag_question"):
                     f"Recent ticket records included in context: {len(context.tickets)}"
                 )
 
-            answer_placeholder.markdown(result["answer"])
-
             st.subheader("Sources")
-            if result["sources"]:
+            if result.sources:
                 source_rows = [
-                    {
-                        "Document Name": _display_source_name(
-                            source["document_name"]
-                        ),
-                        "Chunk Number": source["chunk_number"],
-                    }
-                    for source in result["sources"]
+                    (
+                        {
+                            "Source Type": "Customer Context",
+                            "Source": source["document_name"],
+                            "Reference": source["reference"],
+                        }
+                        if source.get("source_type") == "customer_context"
+                        else {
+                            "Source Type": "Knowledge Document",
+                            "Source": _display_source_name(source["document_name"]),
+                            "Reference": f"Chunk {source['chunk_number']}",
+                        }
+                    )
+                    for source in result.sources
                 ]
                 st.dataframe(pd.DataFrame(source_rows), width="stretch", hide_index=True)
             else:
-                st.write("No supporting document chunks met the evidence threshold.")
+                st.write("No supporting sources were found.")
 
             with st.expander("Debug: Final prompt sent to Phi3"):
-                if result["debug_prompt"] is None:
-                    st.info("Phi3 was not called because no evidence met the threshold.")
+                if result.debug_prompt is None:
+                    st.info(f"Phi3 was not called for the {result.decision} decision.")
                 else:
-                    st.code(result["debug_prompt"], language=None)
+                    st.code(result.debug_prompt, language=None)
         except requests.RequestException:
             answer_placeholder.empty()
             st.error("Unable to reach Ollama")
@@ -190,100 +218,124 @@ with st.expander("Developer/Test: Direct Phi3 Chat"):
 st.divider()
 st.header("Document Upload")
 uploaded_files = st.file_uploader(
-    "Upload PDF, TXT, or Markdown files",
-    type=["pdf", "txt", "md"],
+    "Upload PDF, DOCX, TXT, or Markdown files",
+    type=["pdf", "docx", "txt", "md"],
     accept_multiple_files=True,
     key="support_documents",
 )
 
-if st.button("Save documents", disabled=not uploaded_files, key="save_documents"):
-    for uploaded_file in uploaded_files:
-        try:
-            saved_document = save_document(uploaded_file)
-            st.success(f"Uploaded {saved_document['document_name']}.")
-        except (ValueError, OSError) as error:
-            st.error(f"Could not upload {uploaded_file.name}: {error}")
+if st.button(
+    "Upload and Process Documents",
+    disabled=not uploaded_files,
+    key="upload_process_documents",
+):
+    with st.status("Processing uploaded documents...", expanded=True) as processing:
+        summary = process_uploaded_documents(
+            uploaded_files,
+            progress_callback=processing.write,
+        )
+        processing.update(
+            label=(
+                "Processing finished with errors"
+                if summary["errors"]
+                else "Documents are ready for search"
+            ),
+            state="error" if summary["errors"] else "complete",
+        )
+
+    st.subheader("Processing Summary")
+    summary_columns = st.columns(4)
+    summary_columns[0].metric("Documents Processed", summary["documents_processed"])
+    summary_columns[1].metric("Chunks Generated", summary["chunks_generated"])
+    summary_columns[2].metric("Embeddings Generated", summary["embeddings_generated"])
+    summary_columns[3].metric("Indexed Records", summary["indexed_records"])
+    for error in summary["errors"]:
+        st.error(error)
 
 st.subheader("Document Inventory")
 document_inventory = get_document_inventory()
 st.dataframe(document_inventory, width="stretch", hide_index=True)
 
-st.divider()
-st.header("Generate Chunks")
-document_names = document_inventory["document_name"].dropna().astype(str).unique().tolist()
+with st.expander("Developer Tools / Advanced Actions"):
+    st.caption("Manual processing tools for troubleshooting or reprocessing documents.")
 
-if not document_names:
-    st.info("Upload a document before generating chunks.")
-else:
-    selected_document = st.selectbox("Select uploaded document", document_names)
+    st.header("Generate Chunks")
+    document_names = document_inventory["document_name"].dropna().astype(str).unique().tolist()
 
-    if st.button("Generate Chunks", key="generate_chunks"):
-        try:
-            document_text = read_document_text(selected_document)
-            generated_chunks = chunk_document(selected_document, document_text)
-            save_chunks(generated_chunks)
-            st.success(f"Generated and saved {len(generated_chunks)} chunks.")
-        except (FileNotFoundError, OSError, ValueError) as error:
-            st.error(f"Could not generate chunks: {error}")
-
-    saved_chunks = get_saved_chunks(selected_document)
-    if saved_chunks.empty:
-        st.info("No chunks have been generated for this document yet.")
+    if not document_names:
+        st.info("Upload a document before generating chunks.")
     else:
-        display_chunks = saved_chunks[
-            ["document_name", "chunk_number", "chunk_text"]
-        ].rename(
-            columns={
-                "document_name": "Document Name",
-                "chunk_number": "Chunk Number",
-                "chunk_text": "Chunk Text",
-            }
-        )
-        st.dataframe(display_chunks, width="stretch", hide_index=True)
+        selected_document = st.selectbox("Select uploaded document", document_names)
 
-st.divider()
-st.header("Embeddings")
-chunk_inventory = get_saved_chunks()
-chunk_document_names = (
-    chunk_inventory["document_name"].dropna().astype(str).unique().tolist()
-)
+        if st.button("Generate Chunks", key="generate_chunks"):
+            try:
+                document_text = read_document_text(selected_document)
+                generated_chunks = chunk_document(selected_document, document_text)
+                save_chunks(generated_chunks)
+                st.success(f"Generated and saved {len(generated_chunks)} chunks.")
+            except (FileNotFoundError, OSError, ValueError) as error:
+                st.error(f"Could not generate chunks: {error}")
 
-if not chunk_document_names:
-    st.info("Generate document chunks before creating embeddings.")
-else:
-    selected_embedding_document = st.selectbox(
-        "Select document for embeddings",
-        chunk_document_names,
-        key="embedding_document",
+        saved_chunks = get_saved_chunks(selected_document)
+        if saved_chunks.empty:
+            st.info("No chunks have been generated for this document yet.")
+        else:
+            display_chunks = saved_chunks[
+                ["document_name", "chunk_number", "chunk_text"]
+            ].rename(
+                columns={
+                    "document_name": "Document Name",
+                    "chunk_number": "Chunk Number",
+                    "chunk_text": "Chunk Text",
+                }
+            )
+            st.dataframe(display_chunks, width="stretch", hide_index=True)
+
+    st.divider()
+    st.header("Embeddings")
+    chunk_inventory = get_saved_chunks()
+    chunk_document_names = (
+        chunk_inventory["document_name"].dropna().astype(str).unique().tolist()
     )
 
-    if st.button("Generate embeddings", key="generate_embeddings"):
-        try:
-            with st.spinner("Generating embeddings..."):
-                generated_embeddings = generate_embeddings_for_document(
-                    selected_embedding_document
-                )
-            st.success(f"Generated {len(generated_embeddings)} embeddings.")
-        except (FileNotFoundError, OSError, ValueError) as error:
-            st.error(f"Could not generate embeddings: {error}")
-
-    embedding_inventory = get_embedding_inventory(selected_embedding_document)
-    if embedding_inventory.empty:
-        st.info("No embeddings have been generated for this document yet.")
+    if not chunk_document_names:
+        st.info("Generate document chunks before creating embeddings.")
     else:
-        st.dataframe(embedding_inventory, width="stretch", hide_index=True)
+        selected_embedding_document = st.selectbox(
+            "Select document for embeddings",
+            chunk_document_names,
+            key="embedding_document",
+        )
+
+        if st.button("Generate embeddings", key="generate_embeddings"):
+            try:
+                with st.spinner("Generating embeddings..."):
+                    generated_embeddings = generate_embeddings_for_document(
+                        selected_embedding_document
+                    )
+                st.success(f"Generated {len(generated_embeddings)} embeddings.")
+            except (FileNotFoundError, OSError, ValueError) as error:
+                st.error(f"Could not generate embeddings: {error}")
+
+        embedding_inventory = get_embedding_inventory(selected_embedding_document)
+        if embedding_inventory.empty:
+            st.info("No embeddings have been generated for this document yet.")
+        else:
+            st.dataframe(embedding_inventory, width="stretch", hide_index=True)
+
+    st.divider()
+    st.header("ChromaDB Indexing")
+    if st.button("Index / Reindex Embeddings", key="index_chroma_embeddings"):
+        try:
+            with st.spinner("Indexing embeddings in ChromaDB..."):
+                indexed_count = index_embeddings()
+            st.success(f"Indexed {indexed_count} chunks in ChromaDB.")
+        except (FileNotFoundError, OSError, ValueError) as error:
+            st.error(f"Could not index embeddings: {error}")
 
 st.divider()
 st.header("Semantic Search")
-st.caption("Index generated embeddings before searching. Reindexing safely updates changed chunks.")
-
-if st.button("Index / Reindex Embeddings", key="index_chroma_embeddings"):
-    try:
-        with st.spinner("Indexing embeddings in ChromaDB..."):
-            indexed_count = index_embeddings()
-        st.success(f"Indexed {indexed_count} chunks in ChromaDB.")
-    except (FileNotFoundError, OSError, ValueError) as error:
-        st.error(f"Could not index embeddings: {error}")
+st.caption("Search documents indexed automatically after upload.")
 
 semantic_question = st.text_input(
     "Enter a question to search indexed documents",

@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS_DIR = PROJECT_ROOT / "data" / "documents"
 REGISTRY_PATH = PROJECT_ROOT / "data" / "structured" / "upload_registry.csv"
 REGISTRY_COLUMNS = ["document_name", "file_type", "upload_timestamp", "status"]
-SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
+SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
 
 
 def _ensure_registry() -> None:
@@ -46,7 +46,9 @@ def save_document(uploaded_file):
     document_name = Path(uploaded_file.name).name
     extension = Path(document_name).suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
-        raise ValueError("Unsupported file type. Upload a PDF, TXT, or Markdown file.")
+        raise ValueError(
+            "Unsupported file type. Upload a PDF, DOCX, TXT, or Markdown file."
+        )
 
     file_content = uploaded_file.getvalue()
     if not file_content:

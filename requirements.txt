@@ -8,3 +8,4 @@ truststore
 chromadb
 torchvision
 openpyxl ## Excel support
+python-docx

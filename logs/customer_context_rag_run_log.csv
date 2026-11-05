@@ -4,3 +4,15 @@ timestamp,customer_id,customer_context_retrieved,retrieved_document_names,retrie
 2026-10-23T14:13:48.971563-04:00,x0001,False,,,What refund policy applies to this customer?,NO_EVIDENCE
 2026-10-23T14:39:06.689584-04:00,,False,,,whats the weather today,NO_EVIDENCE
 2026-10-23T14:40:34.943696-04:00,C0011,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,1; 9,what is this customer account status,"The account status for Customer ID C0011, Layla Patel, is Suspended."
+2026-10-27T13:34:44.970919-04:00,,False,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,7; 1; 2; 5; 3,Can this customer receive a refund?,A Customer ID is required to answer this customer-specific question.
+2026-10-27T13:36:12.124566-04:00,,False,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,7; 1; 3; 5; 2,What refund policies are available?,"Based on the provided enterprise documentation, refund policies available are:
+
+1. For 30-day policy accounts, refunds are eligible when the request falls within 30 calendar days of the initial paid start date. There may be a need for supervisor approval for amounts over $250.
+
+2. Contract-specific accounts have a refund policy that is governed by the terms of the executed contract or entitlement. If the terms are unavailable, escalation is necessary.
+
+3. Prorated refunds are eligible for"
+2026-10-27T13:37:02.375554-04:00,,False,,,What is the moon made of?,NO_EVIDENCE
+2026-10-27T13:38:27.499731-04:00,C0001,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,6; 9; 10; 1; 8,What support SLA applies to this customer?,"The support SLA for Customer ID C0001, Aria Garcia, is P1-1h/P2-4h as per the Supplied Customer Context."
+2026-10-27T13:39:13.045463-04:00,C0001,True,02_Refunds_Credits_Billing_Adjustments_Policy.pdf,7; 5; 3; 2; 4,Can you make a contract-specific exception to this refund?,This request needs manual review before a definitive answer can be given.
+2026-10-27T13:39:47.532206-04:00,C0001,True,,,I want to appeal my suspended account,This request requires support escalation. No account action has been taken.

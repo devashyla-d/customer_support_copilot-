@@ -15,3 +15,10 @@ Future Enhancement performance tunning:
 - Reduce Top K from 5 to 3 for testing
 - Measure retrieval vs generation latency 500 characters × 5 chunks instead change 500 characters × 5 chunks
 - Optimize prompt size
+- Future Enhancement – Clickable Source References
+Improve source traceability and user experience by making cited documents directly accessible from the response.
+Sources:
+📄 Refunds_Credits_Billing_Adjustments_Policy.pdf
+
+Completed:
+- [x] Implement automatic document processing for uploads: save documents, generate chunks and embeddings, and index the batch once. Show progress, per-document failures, and processing totals; move manual controls under Developer Tools / Advanced Actions. Semantic Search and RAG/customer-context behavior remain unchanged.

@@ -1,7 +1,9 @@
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
+from docx import Document
 from pypdf import PdfReader
 
 from ingestion.document_manager import DOCUMENTS_DIR
@@ -36,8 +38,20 @@ def read_document_text(document_name: str) -> str:
             )
         except Exception as error:
             raise ValueError(f"Could not extract text from '{safe_name}': {error}") from error
+    elif extension == ".docx":
+        try:
+            document = Document(BytesIO(document_path.read_bytes()))
+            document_parts = [paragraph.text for paragraph in document.paragraphs]
+            document_parts.extend(
+                "\t".join(cell.text for cell in row.cells)
+                for table in document.tables
+                for row in table.rows
+            )
+            document_text = "\n".join(document_parts)
+        except Exception as error:
+            raise ValueError(f"Could not extract text from '{safe_name}': {error}") from error
     else:
-        raise ValueError("Only PDF, TXT, and Markdown documents can be chunked.")
+        raise ValueError("Only PDF, DOCX, TXT, and Markdown documents can be chunked.")
 
     if not document_text.strip():
         raise ValueError(f"Document '{safe_name}' is empty or contains no extractable text.")

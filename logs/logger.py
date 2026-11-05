@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +24,17 @@ CUSTOMER_RAG_CSV_COLUMNS = [
     "retrieved_chunk_numbers",
     "question",
     "response",
+]
+DECISION_LOG_FILE = Path(__file__).resolve().parent / "decision_run_log.csv"
+DECISION_CSV_COLUMNS = [
+    "timestamp",
+    "decision",
+    "reason_code",
+    "question",
+    "customer_id",
+    "retrieved_sources",
+    "response",
+    "next_step",
 ]
 
 
@@ -99,3 +111,47 @@ def log_customer_rag_interaction(
         or CUSTOMER_RAG_LOG_FILE.stat().st_size == 0
     )
     record.to_csv(CUSTOMER_RAG_LOG_FILE, mode="a", header=write_header, index=False)
+
+
+def log_decision_interaction(
+    decision: str,
+    reason_code: str,
+    question: str,
+    customer_id: str | None,
+    sources: list[dict],
+    response: str,
+    next_step: str,
+) -> None:
+    DECISION_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    source_references = [
+        {
+            key: source[key]
+            for key in (
+                "source_type",
+                "document_name",
+                "chunk_id",
+                "chunk_number",
+                "reference",
+                "similarity_score",
+            )
+            if key in source
+        }
+        for source in sources
+    ]
+    record = pd.DataFrame(
+        [
+            {
+                "timestamp": datetime.now().astimezone().isoformat(),
+                "decision": decision,
+                "reason_code": reason_code,
+                "question": question,
+                "customer_id": customer_id or "",
+                "retrieved_sources": json.dumps(source_references),
+                "response": response,
+                "next_step": next_step,
+            }
+        ],
+        columns=DECISION_CSV_COLUMNS,
+    )
+    write_header = not DECISION_LOG_FILE.exists() or DECISION_LOG_FILE.stat().st_size == 0
+    record.to_csv(DECISION_LOG_FILE, mode="a", header=write_header, index=False)
