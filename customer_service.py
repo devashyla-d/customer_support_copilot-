@@ -86,6 +86,7 @@ SELECT
 FROM customers AS c
 LEFT JOIN accounts AS a
     ON a.customer_id = c.customer_id
+    AND (? IS NULL OR UPPER(a.account_id) = UPPER(?))
 LEFT JOIN products AS p
     ON p.product_sku = a.product_sku
 LEFT JOIN entitlements AS e
@@ -108,15 +109,23 @@ SELECT
     sentiment
 FROM support_tickets
 WHERE customer_id = ?
+AND (? IS NULL OR UPPER(account_id) = UPPER(?))
 ORDER BY opened_at DESC
 LIMIT ?
 """
 
 
-def get_customer_context(customer_id: str) -> CustomerContext | None:
+def get_customer_context(
+    customer_id: str, account_id: str | None = None
+) -> CustomerContext | None:
     """Return a customer and related account, product, entitlement, and ticket data."""
     if not isinstance(customer_id, str) or not customer_id.strip():
         raise ValueError("customer_id must be a non-empty string.")
+    if account_id is not None and (
+        not isinstance(account_id, str) or not account_id.strip()
+    ):
+        raise ValueError("account_id must be a non-empty string or None.")
+    account_id = account_id.strip() if account_id is not None else None
     if not DATABASE_PATH.is_file():
         raise FileNotFoundError(
             f"Customer database not found at {DATABASE_PATH}. "
@@ -128,11 +137,11 @@ def get_customer_context(customer_id: str) -> CustomerContext | None:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 CUSTOMER_CONTEXT_QUERY,
-                (customer_id.strip(),),
+                (account_id, account_id, customer_id.strip()),
             ).fetchall()
             ticket_rows = connection.execute(
                 TICKET_CONTEXT_QUERY,
-                (customer_id.strip(), CUSTOMER_TICKET_CONTEXT_LIMIT),
+                (customer_id.strip(), account_id, account_id, CUSTOMER_TICKET_CONTEXT_LIMIT),
             ).fetchall()
     except sqlite3.OperationalError as error:
         if "no such table" in str(error).lower():

@@ -12,7 +12,7 @@ from embeddings.embedding_service import (
 )
 from llm.ollama_client import generate_response_stream
 from ingestion.chunker import chunk_document, get_saved_chunks, read_document_text, save_chunks
-from ingestion.document_manager import get_document_inventory, save_document
+from ingestion.document_manager import DOCUMENTS_DIR, get_document_inventory, save_document
 from ingestion.pipeline import process_uploaded_documents
 from logs.logger import (
     log_customer_rag_interaction,
@@ -20,18 +20,12 @@ from logs.logger import (
     log_interaction,
 )
 from rag.rag_service import answer_question
+from rag.response_formatting import format_source_links, sanitize_answer
 from vectordb.chroma_service import (
     get_collection_inventory,
     index_embeddings,
     search_documents,
 )
-
-
-def _display_source_name(document_name: str) -> str:
-    display_name = Path(document_name).name
-    while Path(display_name).suffix.lower() in {".pdf", ".txt", ".md"}:
-        display_name = Path(display_name).stem
-    return re.sub(r"^\d+_", "", display_name)
 
 
 st.set_page_config(
@@ -50,6 +44,11 @@ customer_id = st.text_input(
     help="Provide a Customer ID for customer-specific questions.",
     key="rag_customer_id",
 )
+account_id = st.text_input(
+    "Account ID (Optional)",
+    help="Provide an account ID when the customer has more than one account.",
+    key="rag_account_id",
+)
 rag_question = st.text_area(
     "Enter your question",
     height=120,
@@ -67,12 +66,13 @@ if st.button("Ask", key="ask_rag_question"):
 
             def display_answer_chunk(chunk: str) -> None:
                 answer_chunks.append(chunk)
-                answer_placeholder.markdown("".join(answer_chunks))
+                answer_placeholder.markdown(sanitize_answer("".join(answer_chunks)))
 
             with st.spinner("Retrieving evidence and generating an answer..."):
                 result = answer_question(
                     rag_question,
                     customer_id=customer_id.strip() or None,
+                    account_id=account_id.strip() or None,
                     top_k=RAG_TOP_K,
                     on_chunk=display_answer_chunk,
                 )
@@ -108,62 +108,42 @@ if st.button("Ask", key="ask_rag_question"):
             if not customer_id.strip():
                 st.info("Not Provided")
             elif context is None:
-                st.info("No customer was found for this ID.")
-            else:
-                account_rows = [
-                    {
-                        "Customer Name": context.customer_name,
-                        "Customer Segment": context.customer_segment,
-                        "Account ID": account.account_id,
-                        "Account Status": account.account_status,
-                        "Product": account.product_name,
-                        "Plan Tier": account.plan_tier,
-                        "Refund Policy Type": account.refund_policy_type,
-                        "Support SLA": account.support_sla,
-                    }
-                    for account in context.accounts
-                ]
-                if account_rows:
-                    st.dataframe(
-                        pd.DataFrame(account_rows),
-                        width="stretch",
-                        hide_index=True,
-                    )
+                if result.reason_code == "MULTIPLE_ACCOUNT_IDS":
+                    st.info("Provide a single account identifier to view account context.")
+                elif result.decision == "ESCALATE":
+                    st.info("Account context was not selected for this escalation.")
                 else:
-                    st.write(
-                        {
-                            "Customer Name": context.customer_name,
-                            "Customer Segment": context.customer_segment,
-                            "Account Status": None,
-                            "Product": None,
-                            "Plan Tier": None,
-                            "Refund Policy Type": None,
-                            "Support SLA": None,
-                        }
-                    )
+                    st.info("No customer was found for this ID.")
+            else:
+                st.write(f"Customer: {context.customer_name or 'Not available'}")
+                st.write(f"Segment: {context.customer_segment or 'Not available'}")
+                for account in context.accounts:
+                    with st.container(border=True):
+                        st.write(f"Account: {account.account_id}")
+                        st.write(f"Status: {account.account_status or 'Not available'}")
+                        st.write(f"Product: {account.product_name or 'Not available'}")
+                        st.write(f"Plan Tier: {account.plan_tier or 'Not available'}")
+                        st.write(f"Refund Policy: {account.refund_policy_type or 'Not available'}")
+                        st.write(f"Support SLA: {account.support_sla or 'Not available'}")
                 st.caption(
                     f"Recent ticket records included in context: {len(context.tickets)}"
                 )
 
             st.subheader("Sources")
-            if result.sources:
-                source_rows = [
-                    (
-                        {
-                            "Source Type": "Customer Context",
-                            "Source": source["document_name"],
-                            "Reference": source["reference"],
-                        }
-                        if source.get("source_type") == "customer_context"
-                        else {
-                            "Source Type": "Knowledge Document",
-                            "Source": _display_source_name(source["document_name"]),
-                            "Reference": f"Chunk {source['chunk_number']}",
-                        }
-                    )
-                    for source in result.sources
-                ]
-                st.dataframe(pd.DataFrame(source_rows), width="stretch", hide_index=True)
+            source_links = format_source_links(result.sources)
+            if source_links:
+                for source_index, (source_name, source_file) in enumerate(source_links):
+                    source_path = DOCUMENTS_DIR / source_file if source_file else None
+                    if source_path is not None and source_path.is_file():
+                        st.download_button(
+                            f"📄 {source_name}",
+                            data=source_path.read_bytes(),
+                            file_name=source_file,
+                            key=f"source_link_{source_index}",
+                            type="tertiary",
+                        )
+                    else:
+                        st.markdown(f"- {source_name}")
             else:
                 st.write("No supporting sources were found.")
 

@@ -2,9 +2,10 @@ import json
 
 import requests
 
-from config import MODEL_NAME
+from config import LLM_NUM_PREDICT, MODEL_NAME
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
+STOP_SEQUENCES = ["User Question:", "Customer Question:"]
 
 
 def generate_response(prompt, model=MODEL_NAME):
@@ -14,7 +15,7 @@ def generate_response(prompt, model=MODEL_NAME):
             "model": model,
             "prompt": prompt,
             "stream": False,
-            "options": {"num_predict": 128},
+            "options": {"num_predict": LLM_NUM_PREDICT, "stop": STOP_SEQUENCES},
         },
         timeout=120,
     )
@@ -27,7 +28,7 @@ def generate_response_stream(prompt, model=MODEL_NAME):
         "model": model,
         "prompt": prompt,
         "stream": True,
-        "options": {"num_predict": 128},
+        "options": {"num_predict": LLM_NUM_PREDICT, "stop": STOP_SEQUENCES},
     }
 
     with requests.post(

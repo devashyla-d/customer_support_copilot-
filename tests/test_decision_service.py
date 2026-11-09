@@ -110,7 +110,7 @@ class DecisionServiceTests(unittest.TestCase):
             make_customer_context(refund_policy_type="Contract-specific"),
             [make_source()],
         )
-        self.assert_decision(result, "HUMAN_REVIEW", "CONTRACT_EXCEPTION_REVIEW")
+        self.assert_decision(result, "HUMAN_REVIEW", "CONTRACT_REVIEW_REQUIRED")
 
     def test_conflicting_refund_sources_require_human_review(self):
         sources = [

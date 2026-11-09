@@ -1,5 +1,8 @@
 import json
+import logging
 import math
+import re
+from datetime import date
 from pathlib import Path
 
 import chromadb
@@ -12,6 +15,8 @@ from ingestion.chunker import CHUNKS_PATH
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EMBEDDINGS_PATH = PROJECT_ROOT / "data" / "processed" / "embeddings.csv"
 CHROMA_DB_PATH = PROJECT_ROOT / "data" / "vector_store" / "chroma_db"
+DOCUMENT_REGISTRY_PATH = PROJECT_ROOT / "data" / "structured" / "document_registry.csv"
+UPLOAD_REGISTRY_PATH = PROJECT_ROOT / "data" / "structured" / "upload_registry.csv"
 COLLECTION_NAME = "enterprise_support_docs"
 REQUIRED_COLUMNS = {
 	"chunk_id",
@@ -22,6 +27,64 @@ REQUIRED_COLUMNS = {
 
 _client = None
 _client_path = None
+logger = logging.getLogger(__name__)
+
+
+def _historical_query(question: str) -> bool:
+	return bool(re.search(
+		r"\b(?:old|previous|prior|archived|historical|former|superseded)\s+"
+		r"(?:\w+[\s-]+){0,4}(?:policy|policies|version|rules?|terms?)\b",
+		question, re.IGNORECASE,
+	))
+
+
+def _document_lifecycle() -> dict[str, dict[str, str]]:
+	documents = pd.read_csv(DOCUMENT_REGISTRY_PATH, dtype=str, keep_default_na=False)
+	uploads = pd.read_csv(UPLOAD_REGISTRY_PATH, dtype=str, keep_default_na=False)
+	required = {"document_id", "file_name", "status", "version", "effective_date", "supersedes_document_id"}
+	if not required.issubset(documents.columns) or not {"document_name", "status"}.issubset(uploads.columns):
+		raise ValueError("Document or upload registry is missing lifecycle columns.")
+	if (
+		documents["file_name"].duplicated().any()
+		or documents["document_id"].duplicated().any()
+		or uploads["document_name"].duplicated().any()
+	):
+		raise ValueError("Document or upload registry contains duplicate document names.")
+
+	lifecycle = {}
+	for row in uploads.to_dict("records"):
+		status = row["status"].strip().upper()
+		if status not in {"ACTIVE", "INACTIVE", "ARCHIVED"}:
+			raise ValueError(f"Unknown upload status for '{row['document_name']}': {status}")
+		if status == "ACTIVE" and re.search(r"(?:^|[_\W])archived(?:[_\W]|$)", row["document_name"], re.IGNORECASE):
+			status = "ARCHIVED"
+		lifecycle[row["document_name"]] = {"status": status, "version": "", "effective_date": "", "supersedes_document_id": ""}
+	for row in documents.to_dict("records"):
+		status = row["status"].strip().upper()
+		if status not in {"CURRENT", "ACTIVE", "ARCHIVED", "INACTIVE"}:
+			raise ValueError(f"Unknown document status for '{row['file_name']}': {status}")
+		effective_date = row["effective_date"].strip()
+		if effective_date:
+			try:
+				start_date = date.fromisoformat(effective_date)
+			except ValueError as error:
+				raise ValueError(f"Invalid effective date for '{row['file_name']}': {effective_date}") from error
+			if start_date > date.today():
+				status = "INACTIVE"
+		if lifecycle.get(row["file_name"], {}).get("status") == "INACTIVE":
+			status = "INACTIVE"
+		lifecycle[row["file_name"]] = {
+			"status": status,
+			"version": row["version"].strip(),
+			"effective_date": effective_date,
+			"supersedes_document_id": row["supersedes_document_id"].strip(),
+		}
+	by_id = {row["document_id"]: row["file_name"] for row in documents.to_dict("records")}
+	for record in list(lifecycle.values()):
+		predecessor = record["supersedes_document_id"]
+		if record["status"] in {"CURRENT", "ACTIVE"} and predecessor in by_id:
+			lifecycle[by_id[predecessor]]["status"] = "ARCHIVED"
+	return lifecycle
 
 
 def initialize_collection():
@@ -168,27 +231,42 @@ def search_documents(question: str, top_k: int = 5) -> list[dict]:
 	if collection_size == 0:
 		return []
 
-	question_embedding = generate_embedding(question.strip())
-	results = collection.query(
-		query_embeddings=[question_embedding],
-		n_results=min(top_k, collection_size),
-		include=["documents", "metadatas", "distances"],
-	)
+	lifecycle = _document_lifecycle()
+	historical = _historical_query(question)
+	status_order = ("ARCHIVED", "CURRENT", "ACTIVE") if historical else ("CURRENT", "ACTIVE")
+	eligible = {
+		name: record for name, record in lifecycle.items()
+		if record["status"] in status_order
+	}
+	if not eligible:
+		logger.warning("No documents have an eligible lifecycle status for retrieval.")
+		return []
 
+	question_embedding = generate_embedding(question.strip())
 	matches = []
-	for chunk_id, document, metadata, distance in zip(
-		results["ids"][0],
-		results["documents"][0],
-		results["metadatas"][0],
-		results["distances"][0],
-	):
-		matches.append(
-			{
+	for status in status_order:
+		names = [name for name, record in eligible.items() if record["status"] == status]
+		if not names:
+			continue
+		results = collection.query(
+			query_embeddings=[question_embedding],
+			n_results=min(top_k, collection_size),
+			where={"document_name": {"$in": names}},
+			include=["documents", "metadatas", "distances"],
+		)
+		limit = top_k - 1 if historical and status == "ARCHIVED" and top_k > 1 else top_k
+		for chunk_id, document, metadata, distance in zip(
+			results["ids"][0], results["documents"][0],
+			results["metadatas"][0], results["distances"][0],
+		):
+			if status == "ARCHIVED" and len(matches) >= limit:
+				break
+			matches.append({
 				"chunk_id": chunk_id,
 				"document_name": metadata["document_name"],
 				"chunk_number": metadata["chunk_number"],
 				"chunk_text": document,
 				"similarity_score": 1.0 - float(distance),
-			}
-		)
-	return matches
+				**eligible[metadata["document_name"]],
+			})
+	return matches[:top_k]

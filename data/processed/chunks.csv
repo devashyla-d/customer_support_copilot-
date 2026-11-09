@@ -408,3 +408,202 @@ Escalation precision	Escalations that truly required specialist/human review
 Citation accuracy	Citations that support the stated claim
 Resolution assist rate	Cases where the assistant materially reduced agent effort
 Token cost per accepted response	Total model cost divided by accepted grounded responses",2026-11-05T11:01:51-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0001,03_Identity_Verification_Account_Access_Standard.docx,1,"Identity Verification and Account Access Standard
+Verification, MFA reset, lockout and privileged-access handling
+Purpose. This document provides approved operating guidance for the Northstar Cloud Services customer support environment. It is written to support consistent human and AI-assisted decision-making.
+1. Identity Assurance Principles
+Support personnel and AI-assisted workflows must verify identity before disclosing restricted account information or recommending changes to authentication",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0002,03_Identity_Verification_Account_Access_Standard.docx,2,"ormation or recommending changes to authentication, ownership or privileged access.
+
+2. Verification Methods
+Verification strength must match the requested action.
+2.1 Approved factors
+Authenticated session with recent sign-in
+Verified email challenge to registered address
+Known account identifier plus approved secondary factor
+Authenticated organization administrator approval
+2.2 Prohibited practices
+Do not use customer name alone as identity proof
+Do not ask the customer to provide a password ",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0003,03_Identity_Verification_Account_Access_Standard.docx,3,"oof
+Do not ask the customer to provide a password or full payment card number
+Do not reveal whether a restricted user exists before verification
+Do not bypass controls because the customer claims urgency
+
+3. MFA Reset and Lockout Handling
+MFA and lockout issues are common but security-sensitive.
+3.1 Lockout
+An account lockout may be explained and troubleshooting steps may be provided before privileged changes occur. Any action that removes or resets an authentication factor requires verified ide",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0004,03_Identity_Verification_Account_Access_Standard.docx,4,"ets an authentication factor requires verified identity.
+3.2 MFA reset
+Confirm the affected account and product
+Complete the required identity verification
+Check for security flags or recent ownership changes
+Create or route the approval request
+Record approver and action result
+
+4. Privileged Access and Admin Changes
+Administrative changes have higher risk than ordinary troubleshooting.
+4.1 Primary administrator
+Changing the primary administrator requires authenticated approval from the existin",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0005,03_Identity_Verification_Account_Access_Standard.docx,5,"r requires authenticated approval from the existing authorized administrator unless the documented account-recovery process is used.
+4.2 Admin support entitlement
+Accounts with admin_support_flag = Y may receive guided administrator support, but the flag does not waive identity verification or approval requirements.
+4.3 Escalation triggers
+Suspected account takeover
+Requester cannot complete approved verification
+Recent admin/ownership change
+VIP or enterprise account with conflicting identity d",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0006,03_Identity_Verification_Account_Access_Standard.docx,6," or enterprise account with conflicting identity details
+Request to bypass MFA controls
+
+5. Logging, Privacy and Response Guidance
+Security-sensitive workflows require strong auditability.
+5.1 Log
+Verification method category (not secret values)
+Requesting user/customer ID
+Account ID
+Requested action
+Decision state
+Approver if applicable
+Result and timestamp
+5.2 Do not log
+Passwords
+Full authentication secrets
+Raw MFA codes
+Full payment credentials
+5.3 Customer response
+Explain what can be done ",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0007,03_Identity_Verification_Account_Access_Standard.docx,7,"ls
+5.3 Customer response
+Explain what can be done next without exposing internal security thresholds or sensitive verification logic beyond what is necessary for the customer to proceed safely.
+Document ID	Version	Status	Owner
+SEC-IAM-022	5.0	CURRENT	Customer Experience & Operations
+Action	Minimum Verification	Automation Boundary
+General product guidance	No account verification required	May answer from public/internal approved knowledge
+Account-specific status	Verified account/customer match	May",2026-11-05T11:14:16-05:00
+03_Identity_Verification_Account_Access_Standard.docx::chunk-0008,03_Identity_Verification_Account_Access_Standard.docx,8,"pecific status	Verified account/customer match	May display only role-appropriate fields
+MFA reset	Two approved verification factors or authenticated admin approval	Human approval required before reset
+Primary admin change	Authenticated existing admin + documented request	Manual security workflow only
+A model recommendation is not authorization. The application must enforce the approval boundary.",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0001,05_Service_Incident_Performance_SLA_Runbook.docx,1,"Service Incident and Performance Support Runbook
+Incident severity, SLA interpretation, customer communication and service-credit evidence
+Purpose. This document provides approved operating guidance for the Northstar Cloud Services customer support environment. It is written to support consistent human and AI-assisted decision-making.
+1. Incident Classification
+Support must distinguish confirmed platform incidents from isolated customer configuration or performance problems.
+
+2. Detection and Co",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0002,05_Service_Incident_Performance_SLA_Runbook.docx,2,"tion or performance problems.
+
+2. Detection and Correlation
+Before declaring an incident, correlate customer symptoms with trusted operational evidence.
+2.1 Evidence sources
+Known incident/service-status record
+Multiple customer reports with similar symptom/time window
+Product and region metadata
+Ticket-event chronology
+Engineering confirmation when available
+2.2 Avoid premature causation
+If no platform evidence exists, describe the issue as under investigation rather than attributing it to a se",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0003,05_Service_Incident_Performance_SLA_Runbook.docx,3,"r investigation rather than attributing it to a service outage.
+2.3 Customer-specific correlation
+Use account product and support_region to determine whether a confirmed incident plausibly affects the customer.
+
+3. SLA Response Targets
+The support_sla field is the customer-specific source for response expectations.
+3.1 SLA wording
+A support SLA is an initial response target, not necessarily a resolution guarantee. Customer-facing summaries must not convert response targets into promised resoluti",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0004,05_Service_Incident_Performance_SLA_Runbook.docx,4,"ot convert response targets into promised resolution times.
+3.2 Contract-specific terms
+If contract terms conflict with this generic guide, the account-specific contract/entitlement controls.
+
+4. Service Credits and Communications
+Incident communications must be accurate, timely and evidence-based.
+4.1 Service-credit evidence
+Verified incident ID
+Impact duration/window
+Affected product and account
+Applicable support/SLA entitlement
+Current billing/credit policy
+4.2 Communication pattern
+Acknowle",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0005,05_Service_Incident_Performance_SLA_Runbook.docx,5,"g/credit policy
+4.2 Communication pattern
+Acknowledge impact
+State what is confirmed
+Avoid unverified root cause
+Provide next update expectation if known
+Reference any customer action only when validated
+
+5. Closure, Post-Incident Support and Metrics
+Closure should leave an auditable support record.
+5.1 Closure record
+Incident linkage
+Customer impact summary
+Resolution or recovery timestamp
+Any workaround provided
+Credit/review status
+Follow-up owner
+5.2 AI evaluation cases
+Golden cases should i",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0006,05_Service_Incident_Performance_SLA_Runbook.docx,6,"wner
+5.2 AI evaluation cases
+Golden cases should include confirmed incidents, false-positive outage claims, SLA interpretation questions, service-credit requests and ambiguous performance symptoms.
+5.3 Metrics
+Document ID	Version	Status	Owner
+OPS-INC-017	6.0	CURRENT	Customer Experience & Operations
+Severity	Definition	Example
+P1	Widespread or critical service unavailable with major business impact	Regional service outage affecting many customers
+P2	Major degradation or partial loss of service	Hi",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0007,05_Service_Incident_Performance_SLA_Runbook.docx,7,"P2	Major degradation or partial loss of service	High latency or intermittent failures across a product
+P3	Limited issue or workaround available	Single feature impaired for subset of users
+P4	How-to, cosmetic or low-impact issue	Non-blocking product question
+Example SLA	Meaning
+P1-1h/P2-4h	P1 initial response target 1 hour; P2 target 4 hours
+P1-4h/P2-1bd	P1 initial response 4 hours; P2 one business day
+Do not promise a service credit until eligibility and approval are confirmed under the current ",2026-11-05T11:14:16-05:00
+05_Service_Incident_Performance_SLA_Runbook.docx::chunk-0008,05_Service_Incident_Performance_SLA_Runbook.docx,8,"lity and approval are confirmed under the current billing policy.
+Metric	Purpose
+Correct incident correlation	Prevents unsupported outage claims
+SLA interpretation accuracy	Prevents overpromising
+Credit escalation accuracy	Controls financial risk
+Evidence citation accuracy	Supports auditability",2026-11-05T11:14:16-05:00
+99_ARCHIVED_Refund_Service_Credit_Policy.docx::chunk-0001,99_ARCHIVED_Refund_Service_Credit_Policy.docx,1,"ARCHIVED - Refund and Service Credit Policy
+Superseded historical policy retained for audit and retrieval-testing
+Purpose. This document provides approved operating guidance for the Northstar Cloud Services customer support environment. It is written to support consistent human and AI-assisted decision-making.
+1. Historical Policy Notice
+This document is superseded and must not be used for current customer eligibility decisions. It is retained to test version-aware retrieval and historical-polic",2026-11-05T11:14:17-05:00
+99_ARCHIVED_Refund_Service_Credit_Policy.docx::chunk-0002,99_ARCHIVED_Refund_Service_Credit_Policy.docx,2," test version-aware retrieval and historical-policy questions.
+
+2. Historical Refund Rules
+These rules are intentionally different from the current policy.
+Under v2.7, standard accounts could request a refund within 45 days of initial purchase, subject to abuse checks.
+Renewal refunds were evaluated using a broader discretionary exception than the current policy.
+
+3. Historical Service Credit Rules
+The archived credit ceiling was more permissive than the current standard.
+Service-credit recommen",2026-11-05T11:14:17-05:00
+99_ARCHIVED_Refund_Service_Credit_Policy.docx::chunk-0003,99_ARCHIVED_Refund_Service_Credit_Policy.docx,3,"than the current standard.
+Service-credit recommendations up to 40% of the affected monthly subscription could be proposed when a verified SLA breach existed.
+The current policy reduced the standard automated recommendation ceiling and introduced stricter approval controls.
+
+4. Retrieval and Audit Use Only
+This document exists to support version-aware retrieval testing.
+Metadata status must be ARCHIVED
+Current customer questions should filter this document out
+Historical-policy questions may ret",2026-11-05T11:14:17-05:00
+99_ARCHIVED_Refund_Service_Credit_Policy.docx::chunk-0004,99_ARCHIVED_Refund_Service_Credit_Policy.docx,4,"s document out
+Historical-policy questions may retrieve it when explicitly requested
+Responses must label it superseded and compare against current policy only when appropriate
+Audit metadata
+Superseded by FIN-BILL-014 v4.1. Retained for historical audit and AI retrieval evaluation.
+Document ID	Version	Status	Owner
+FIN-BILL-014	2.7	ARCHIVED	Customer Experience & Operations
+Historical Rule	v2.7 Guidance
+Standard refund window	45 days from initial purchase
+Automated service-credit ceiling	40% of m",2026-11-05T11:14:17-05:00
+99_ARCHIVED_Refund_Service_Credit_Policy.docx::chunk-0005,99_ARCHIVED_Refund_Service_Credit_Policy.docx,5,"purchase
+Automated service-credit ceiling	40% of monthly subscription
+Supervisor threshold	$500
+ARCHIVED: Do not use this 45-day rule for current decisions. The current policy uses different eligibility and approval rules.
+A retrieval system that ignores document status could produce a materially wrong financial recommendation.",2026-11-05T11:14:17-05:00
