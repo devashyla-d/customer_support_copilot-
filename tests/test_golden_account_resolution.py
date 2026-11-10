@@ -205,7 +205,7 @@ class GoldenAccountResolutionTests(unittest.TestCase):
         self.assertIn("No reset has been performed", result.answer)
         generate.assert_not_called()
 
-    def test_ui_displays_selected_account_as_labeled_fields(self):
+    def test_ui_displays_selected_account_in_compact_table(self):
         context = customer_service.get_customer_context("C0002", "A00003")
         result = DecisionResult(
             decision="HUMAN_REVIEW",
@@ -235,14 +235,84 @@ class GoldenAccountResolutionTests(unittest.TestCase):
         self.assertFalse(app.exception)
         answer.assert_called_once()
         self.assertEqual(answer.call_args.kwargs["account_id"], "A00003")
-        displayed = "\n".join(element.value for element in app.markdown)
-        for expected in (
-            "Customer: Customer Two", "Segment: Business", "Account: A00003",
-            "Status: Active", "Product: Core", "Refund Policy: 30-day",
-            "Support SLA: P2-4h",
-        ):
-            self.assertIn(expected, displayed)
-        self.assertNotIn("A00002", displayed)
+        context_table = next(
+            table.value for table in app.dataframe
+            if "Account" in table.value.columns
+        )
+        self.assertEqual(context_table.iloc[0].to_dict(), {
+            "Customer": "Customer Two",
+            "Segment": "Business",
+            "Account": "A00003",
+            "Status": "Active",
+            "Product": "Core",
+            "Plan Tier": "Standard",
+            "Refund Policy": "30-day",
+            "SLA": "P2-4h",
+        })
+        self.assertNotIn("A00002", context_table["Account"].tolist())
+        headings = [element.value for element in app.subheader]
+        self.assertEqual(
+            headings[:4], ["💬 Answer", "Decision Summary", "📚 References", "Customer Context"]
+        )
+        self.assertEqual(len([h for h in headings if "Answer" in h]), 1)
+
+    def test_ui_streams_and_displays_all_decisions_and_references(self):
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        documents_dir = Path(self.directory.name) / "documents"
+        documents_dir.mkdir()
+        (documents_dir / "01_Support_Policy.pdf").write_bytes(b"test document")
+        for decision in ("RESPOND", "CLARIFY", "HUMAN_REVIEW", "ESCALATE", "NO_EVIDENCE"):
+            result = DecisionResult(
+                decision=decision,
+                reason_code="TEST_REASON",
+                answer="Final answer.",
+                sources=[{
+                    "document_name": "01_Support_Policy.pdf",
+                    "chunk_number": 7,
+                    "chunk_id": "internal-id",
+                }],
+                next_step="Next action.",
+            )
+
+            def answer_question(*args, **kwargs):
+                kwargs["on_chunk"]("Streamed answer.")
+                return result
+
+            with (
+                self.subTest(decision=decision),
+                patch.object(rag_service, "answer_question", side_effect=answer_question),
+                patch("ingestion.document_manager.DOCUMENTS_DIR", documents_dir),
+                patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+                patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+                patch("logs.logger.log_customer_rag_interaction") as rag_log,
+                patch("logs.logger.log_decision_interaction") as decision_log,
+            ):
+                app = AppTest.from_file(
+                    str(Path(__file__).resolve().parents[1] / "app.py"),
+                    default_timeout=30,
+                ).run()
+                app.text_area(key="rag_question").set_value("Question")
+                app.button(key="ask_rag_question").click().run()
+
+            self.assertFalse(app.exception)
+            self.assertIn("Final answer.", [element.value for element in app.markdown])
+            self.assertIn("Not Provided", [element.value for element in app.markdown])
+            colors = {
+                "RESPOND": "blue", "CLARIFY": "yellow", "HUMAN_REVIEW": "orange",
+                "ESCALATE": "red", "NO_EVIDENCE": "gray",
+            }
+            self.assertIn(
+                f":{colors[decision]}-badge[{decision}]",
+                [element.value for element in app.markdown],
+            )
+            self.assertEqual(app.get("download_button")[0].proto.label, "📄 Support Policy.pdf")
+            self.assertNotIn("Chunk 7", "\n".join(element.value for element in app.markdown))
+            rag_log.assert_called_once()
+            decision_log.assert_called_once()
+            for name in ("Developer/Test: Direct Phi3 Chat", "Document Management",
+                         "Developer Tools / Advanced Actions", "Diagnostics / Semantic Search",
+                         "ChromaDB Viewer", "Debug: Final prompt sent to Phi3"):
+                self.assertFalse(next(expander for expander in app.expander if expander.label == name).proto.expanded)
 
 
 if __name__ == "__main__":

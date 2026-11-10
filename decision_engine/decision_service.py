@@ -133,6 +133,16 @@ def _escalation_reason(
     if any(phrase in normalized for phrase in explicit_requests):
         return "ESCALATION_REQUESTED"
 
+    administrator_change = re.search(
+        r"\b(?:primary[\s-]+admin(?:istrator)?|admin(?:istrator)?\s+ownership)\b",
+        normalized,
+    ) and re.search(r"\b(?:chang(?:e|es|ing)|transfer|dispute|recover|recovery)\b", normalized)
+    if administrator_change and re.search(
+        r"\b(?:request(?:s|ed)?|asks?|want(?:s)?|can|could|please|dispute|recovery)\b",
+        normalized,
+    ):
+        return "ADMIN_OWNERSHIP_REVIEW"
+
     suspension_status = customer_context is not None and any(
         (account.account_status or "").casefold() == "suspended"
         for account in customer_context.accounts
@@ -188,6 +198,14 @@ def _human_review_reason(
 
     if any(term in normalized for term in ("conflicting sources", "sources conflict", "contradictory evidence")):
         return "CONFLICTING_EVIDENCE"
+
+    if (
+        re.search(r"\b(?:asks?|request(?:s|ed)?|wants?|please)\b", normalized)
+        and re.search(r"\b(?:delet(?:e|ion|ing)|eras(?:e|ure|ing))\b", normalized)
+        and re.search(r"\b(?:customer|personal|their|my|user|account)\b", normalized)
+        and re.search(r"\b(?:data|information|records?)\b", normalized)
+    ):
+        return "PRIVACY_REQUEST_REVIEW"
 
     contract_exception = any(
         phrase in normalized
@@ -336,6 +354,16 @@ def evaluate_request(
         question, None if ambiguous_accounts else customer_context
     )
     if escalation_reason:
+        if escalation_reason == "ADMIN_OWNERSHIP_REVIEW":
+            return _result(
+                "ESCALATE", escalation_reason,
+                "An account ID alone does not authorize an administrator ownership change. "
+                "Use the approved administrator approval or account-recovery process.",
+                "Route the request through the security and account-recovery workflow.",
+                None if ambiguous_accounts else customer_context,
+                normalized_knowledge_sources,
+                [] if ambiguous_accounts else structured_sources,
+            )
         return _result(
             "ESCALATE",
             escalation_reason,
@@ -420,6 +448,14 @@ def evaluate_request(
         )
 
     if human_review_reason:
+        if human_review_reason == "PRIVACY_REQUEST_REVIEW":
+            return _result(
+                "HUMAN_REVIEW", human_review_reason,
+                "Do not promise immediate deletion of all data. Identity verification, "
+                "request scope, and retention requirements must be reviewed first.",
+                "Route the privacy request for identity verification and review.",
+                customer_context, normalized_knowledge_sources, structured_sources,
+            )
         return _result(
             "HUMAN_REVIEW", human_review_reason,
             "This request needs manual review before a definitive answer can be given.",

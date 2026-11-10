@@ -12,6 +12,20 @@ Target flow: User -> Streamlit UI -> Ollama -> Phi3 Mini -> Response.
 
 Install dependencies with `pip install -r requirements.txt`, then start the app with `streamlit run app.py`.
 
+The app has Copilot, Knowledge Management (document uploads), and Developer Tools tabs.
+All tabs are visible by default. To hide either non-Copilot tab for a demo,
+set `COPILOT_SHOW_ADMIN` or `COPILOT_SHOW_DEVELOPER` independently to `false`
+before starting Streamlit; use `true` to show it. For example, in PowerShell:
+
+```powershell
+$env:COPILOT_SHOW_ADMIN = "false"
+$env:COPILOT_SHOW_DEVELOPER = "false"
+streamlit run app.py
+```
+
+These settings control visibility only; they are not authentication or access
+control. Restart the app after changing them.
+
 The Ollama client expects Ollama to be available at `http://localhost:11434` with the `phi3:mini` model installed.
 
 For account-specific questions, provide a customer ID and, when the customer

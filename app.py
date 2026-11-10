@@ -1,4 +1,6 @@
 from pathlib import Path
+from html import escape
+import os
 import re
 
 import streamlit as st
@@ -33,382 +35,644 @@ st.set_page_config(
     layout="wide",
 )
 
+st.html("""
+<style>
+.stApp, [data-testid="stHeader"] {
+    background: #f8fafc;
+    color: #374151;
+}
+.block-container {
+    padding-top: 4.5rem;
+    padding-bottom: 2rem;
+}
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+    gap: 0.75rem;
+}
+[data-testid="stTabPanel"] > [data-testid="stVerticalBlock"] {
+    gap: 0.5rem;
+}
+.stApp h1, .stApp h2, .stApp h3 {
+    color: #1f2937;
+}
+.stApp h1 {
+    font-size: 1.875rem;
+    font-weight: 700;
+    margin: 0;
+    padding-bottom: 0.5rem;
+}
+.stApp p, .stApp label {
+    color: #374151;
+}
+.st-key-answer_card {
+    background: #ffffff;
+    border: 1px solid #e4e9f1;
+    border-left: 5px solid #2563eb;
+    border-radius: 12px;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+    padding: 1rem 1.25rem;
+}
+.st-key-answer_card h3 {
+    font-size: 1.05rem;
+    font-weight: 600;
+    padding: 0;
+    margin: 0;
+}
+.st-key-answer_card [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0;
+}
+.st-key-answer_card[data-testid="stVerticalBlock"] {
+    gap: 0.5rem;
+}
+.st-key-answer_card [data-testid="stMarkdownContainer"] p {
+    line-height: 1.5;
+}
+.st-key-question_entry {
+    position: relative;
+}
+.st-key-rag_question label p {
+    font-size: 14px;
+    font-weight: 500;
+    color: #6b7280;
+}
+.st-key-question_entry textarea {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding-right: 6rem;
+}
+.st-key-question_entry .st-key-ask_rag_question {
+    position: absolute;
+    right: 0.75rem;
+    bottom: 0.65rem;
+    width: auto;
+    z-index: 1;
+}
+.st-key-ask_rag_question button {
+    background: #2563eb !important;
+    color: #ffffff !important;
+    border: 0;
+    border-radius: 10px;
+}
+.st-key-ask_rag_question button p {
+    color: #ffffff !important;
+}
+.decision-strip {
+    display: flex;
+    align-items: stretch;
+    gap: 1rem;
+    border-radius: 10px;
+    padding: 0.4rem 1rem;
+    overflow-x: auto;
+}
+.decision-strip > div {
+    min-width: max-content;
+}
+.decision-strip > div + div {
+    border-left: 1px solid currentColor;
+    padding-left: 1rem;
+}
+.decision-label {
+    display: block;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    margin-bottom: 0.05rem;
+}
+.decision-value {
+    display: block;
+    font-weight: 600;
+    font-size: 0.875rem;
+}
+.decision-primary .decision-value {
+    font-size: 1.3rem;
+    font-weight: 700;
+}
+.decision-accounts {
+    display: block;
+    font-size: 0.8rem;
+    margin-top: 0.35rem;
+}
+.st-key-references h3, .st-key-customer_context h3 {
+    font-size: 1.1rem;
+}
+.st-key-references[data-testid="stVerticalBlock"] {
+    gap: 0;
+}
+.st-key-references [class*="st-key-source_link_"] button {
+    min-height: 0;
+    padding: 1px 0;
+}
+.st-key-references [class*="st-key-source_link_"] button p {
+    color: #2563eb;
+    line-height: 1.25;
+}
+.st-key-references [class*="st-key-source_link_"] button:hover p {
+    text-decoration: underline;
+}
+.reference-item {
+    padding: 1px 0;
+    color: #2563eb;
+    line-height: 1.25;
+}
+.context-table-wrapper {
+    overflow-x: auto;
+}
+.context-table {
+    border-collapse: collapse;
+    width: 100%;
+    background: #ffffff;
+    color: #374151;
+    font-size: 0.875rem;
+}
+.context-table th, .context-table td {
+    border: 1px solid #cbd5e1;
+    padding: 0.4rem 0.6rem;
+    text-align: left;
+    white-space: nowrap;
+}
+.context-table th {
+    background: #f1f5f9;
+    color: #1f2937;
+}
+.status-badge {
+    display: inline-block;
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    font-weight: 600;
+}
+.status-active { background: #dcfce7; color: #166534; }
+.status-suspended { background: #fee2e2; color: #b91c1c; }
+.status-pending { background: #fef3c7; color: #b45309; }
+</style>
+""")
+
 st.title("Customer Support Copilot")
 prompt_file = Path(__file__).resolve().parent / "prompts" / "system_prompt.txt"
 system_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.is_file() else ""
 
-st.header("Customer Support Copilot")
-st.caption("Answers use this customer's account context and relevant support documents.")
-customer_id = st.text_input(
-    "Customer ID (Optional)",
-    help="Provide a Customer ID for customer-specific questions.",
-    key="rag_customer_id",
-)
-account_id = st.text_input(
-    "Account ID (Optional)",
-    help="Provide an account ID when the customer has more than one account.",
-    key="rag_account_id",
-)
-rag_question = st.text_area(
-    "Enter your question",
-    height=120,
-    key="rag_question",
-)
+def tab_enabled(name: str) -> bool:
+    value = os.getenv(name, "true").strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be 'true' or 'false', got {value!r}.")
+    return value == "true"
 
-if st.button("Ask", key="ask_rag_question"):
-    if not rag_question.strip():
-        st.warning("Enter a question to ask.")
-    else:
-        try:
-            st.subheader("Answer")
-            answer_placeholder = st.empty()
-            answer_chunks = []
 
-            def display_answer_chunk(chunk: str) -> None:
-                answer_chunks.append(chunk)
-                answer_placeholder.markdown(sanitize_answer("".join(answer_chunks)))
+show_admin = tab_enabled("COPILOT_SHOW_ADMIN")
+show_developer = tab_enabled("COPILOT_SHOW_DEVELOPER")
+tab_names = ["Copilot"]
+if show_admin:
+    tab_names.append("Knowledge Management")
+if show_developer:
+    tab_names.append("Developer Tools")
+tabs = dict(zip(tab_names, st.tabs(tab_names)))
+debug_result = None
 
-            with st.spinner("Retrieving evidence and generating an answer..."):
-                result = answer_question(
-                    rag_question,
-                    customer_id=customer_id.strip() or None,
-                    account_id=account_id.strip() or None,
-                    top_k=RAG_TOP_K,
-                    on_chunk=display_answer_chunk,
-                )
+with tabs["Copilot"]:
+    customer_column, account_column = st.columns(2)
+    with customer_column:
+        customer_id = st.text_input(
+            "Customer ID (Optional)",
+            help="Provide a Customer ID for customer-specific questions.",
+            key="rag_customer_id",
+        )
+    with account_column:
+        account_id = st.text_input(
+            "Account ID (Optional)",
+            help="Provide an account ID when the customer has more than one account.",
+            key="rag_account_id",
+        )
+    with st.container(key="question_entry"):
+        rag_question = st.text_area(
+            "How can I assist you today?",
+            placeholder="Ask a customer or policy question...",
+            height=100,
+            key="rag_question",
+        )
+        ask_clicked = st.button("Ask ➜", key="ask_rag_question")
 
-            log_customer_rag_interaction(
-                customer_id.strip(),
-                result.customer_context is not None,
-                rag_question.strip(),
-                result.knowledge_sources,
-                result.answer,
-            )
-            log_decision_interaction(
-                result.decision,
-                result.reason_code,
-                rag_question.strip(),
-                customer_id.strip() or None,
-                result.sources,
-                result.answer,
-                result.next_step,
-            )
-
-            st.subheader("Decision")
-            st.write(result.decision)
-            st.subheader("Reason Code")
-            st.write(result.reason_code)
-            st.subheader("Answer")
-            answer_placeholder.markdown(result.answer)
-            st.subheader("Next Step")
-            st.write(result.next_step)
-
-            st.subheader("Customer Context")
-            context = result.customer_context
-            if not customer_id.strip():
-                st.info("Not Provided")
-            elif context is None:
-                if result.reason_code == "MULTIPLE_ACCOUNT_IDS":
-                    st.info("Provide a single account identifier to view account context.")
-                elif result.decision == "ESCALATE":
-                    st.info("Account context was not selected for this escalation.")
-                else:
-                    st.info("No customer was found for this ID.")
-            else:
-                st.write(f"Customer: {context.customer_name or 'Not available'}")
-                st.write(f"Segment: {context.customer_segment or 'Not available'}")
-                for account in context.accounts:
-                    with st.container(border=True):
-                        st.write(f"Account: {account.account_id}")
-                        st.write(f"Status: {account.account_status or 'Not available'}")
-                        st.write(f"Product: {account.product_name or 'Not available'}")
-                        st.write(f"Plan Tier: {account.plan_tier or 'Not available'}")
-                        st.write(f"Refund Policy: {account.refund_policy_type or 'Not available'}")
-                        st.write(f"Support SLA: {account.support_sla or 'Not available'}")
-                st.caption(
-                    f"Recent ticket records included in context: {len(context.tickets)}"
-                )
-
-            st.subheader("Sources")
-            source_links = format_source_links(result.sources)
-            if source_links:
-                for source_index, (source_name, source_file) in enumerate(source_links):
-                    source_path = DOCUMENTS_DIR / source_file if source_file else None
-                    if source_path is not None and source_path.is_file():
-                        st.download_button(
-                            f"📄 {source_name}",
-                            data=source_path.read_bytes(),
-                            file_name=source_file,
-                            key=f"source_link_{source_index}",
-                            type="tertiary",
-                        )
-                    else:
-                        st.markdown(f"- {source_name}")
-            else:
-                st.write("No supporting sources were found.")
-
-            with st.expander("Debug: Final prompt sent to Phi3"):
-                if result.debug_prompt is None:
-                    st.info(f"Phi3 was not called for the {result.decision} decision.")
-                else:
-                    st.code(result.debug_prompt, language=None)
-        except requests.RequestException:
-            answer_placeholder.empty()
-            st.error("Unable to reach Ollama")
-        except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-            st.error(f"Could not answer from retrieved documents: {error}")
-
-with st.expander("Developer/Test: Direct Phi3 Chat"):
-    st.caption("This optional path bypasses retrieval and sends the question directly to Phi3.")
-    direct_question = st.text_area(
-        "Enter a direct model test question",
-        height=100,
-        key="developer_direct_question",
-    )
-
-    if st.button("Send directly to Phi3", key="direct_phi3_submit"):
-        if not direct_question.strip():
-            st.warning("Enter a question to ask Phi3.")
+    if ask_clicked:
+        if not rag_question.strip():
+            st.warning("Enter a question to ask.")
         else:
-            direct_prompt = (
-                f"{system_prompt.strip()}\n\nCustomer Question:\n\n"
-                f"{direct_question.strip()}"
-            ).strip()
-            direct_response_placeholder = st.empty()
-            direct_response_chunks = []
-
+            answer_card_placeholder = st.empty()
             try:
-                with st.spinner("Generating direct Phi3 response..."):
-                    for chunk in generate_response_stream(
-                        direct_prompt,
-                        model=MODEL_NAME,
-                    ):
-                        direct_response_chunks.append(chunk)
-                        direct_response_placeholder.markdown(
-                            "".join(direct_response_chunks)
-                        )
+                with answer_card_placeholder.container(key="answer_card"):
+                    st.subheader("Answer")
+                    answer_placeholder = st.empty()
+                answer_chunks = []
 
-                direct_response = "".join(direct_response_chunks)
-                log_interaction(direct_question.strip(), direct_response, MODEL_NAME)
-                direct_response_placeholder.markdown(direct_response)
-            except requests.RequestException:
-                direct_response_placeholder.empty()
-                st.error("Unable to reach Ollama")
+                def display_answer_chunk(chunk: str) -> None:
+                    answer_chunks.append(chunk)
+                    answer_placeholder.markdown(sanitize_answer("".join(answer_chunks)))
 
-st.divider()
-st.header("Document Upload")
-uploaded_files = st.file_uploader(
-    "Upload PDF, DOCX, TXT, or Markdown files",
-    type=["pdf", "docx", "txt", "md"],
-    accept_multiple_files=True,
-    key="support_documents",
-)
-
-if st.button(
-    "Upload and Process Documents",
-    disabled=not uploaded_files,
-    key="upload_process_documents",
-):
-    with st.status("Processing uploaded documents...", expanded=True) as processing:
-        summary = process_uploaded_documents(
-            uploaded_files,
-            progress_callback=processing.write,
-        )
-        processing.update(
-            label=(
-                "Processing finished with errors"
-                if summary["errors"]
-                else "Documents are ready for search"
-            ),
-            state="error" if summary["errors"] else "complete",
-        )
-
-    st.subheader("Processing Summary")
-    summary_columns = st.columns(4)
-    summary_columns[0].metric("Documents Processed", summary["documents_processed"])
-    summary_columns[1].metric("Chunks Generated", summary["chunks_generated"])
-    summary_columns[2].metric("Embeddings Generated", summary["embeddings_generated"])
-    summary_columns[3].metric("Indexed Records", summary["indexed_records"])
-    for error in summary["errors"]:
-        st.error(error)
-
-st.subheader("Document Inventory")
-document_inventory = get_document_inventory()
-st.dataframe(document_inventory, width="stretch", hide_index=True)
-
-with st.expander("Developer Tools / Advanced Actions"):
-    st.caption("Manual processing tools for troubleshooting or reprocessing documents.")
-
-    st.header("Generate Chunks")
-    document_names = document_inventory["document_name"].dropna().astype(str).unique().tolist()
-
-    if not document_names:
-        st.info("Upload a document before generating chunks.")
-    else:
-        selected_document = st.selectbox("Select uploaded document", document_names)
-
-        if st.button("Generate Chunks", key="generate_chunks"):
-            try:
-                document_text = read_document_text(selected_document)
-                generated_chunks = chunk_document(selected_document, document_text)
-                save_chunks(generated_chunks)
-                st.success(f"Generated and saved {len(generated_chunks)} chunks.")
-            except (FileNotFoundError, OSError, ValueError) as error:
-                st.error(f"Could not generate chunks: {error}")
-
-        saved_chunks = get_saved_chunks(selected_document)
-        if saved_chunks.empty:
-            st.info("No chunks have been generated for this document yet.")
-        else:
-            display_chunks = saved_chunks[
-                ["document_name", "chunk_number", "chunk_text"]
-            ].rename(
-                columns={
-                    "document_name": "Document Name",
-                    "chunk_number": "Chunk Number",
-                    "chunk_text": "Chunk Text",
-                }
-            )
-            st.dataframe(display_chunks, width="stretch", hide_index=True)
-
-    st.divider()
-    st.header("Embeddings")
-    chunk_inventory = get_saved_chunks()
-    chunk_document_names = (
-        chunk_inventory["document_name"].dropna().astype(str).unique().tolist()
-    )
-
-    if not chunk_document_names:
-        st.info("Generate document chunks before creating embeddings.")
-    else:
-        selected_embedding_document = st.selectbox(
-            "Select document for embeddings",
-            chunk_document_names,
-            key="embedding_document",
-        )
-
-        if st.button("Generate embeddings", key="generate_embeddings"):
-            try:
-                with st.spinner("Generating embeddings..."):
-                    generated_embeddings = generate_embeddings_for_document(
-                        selected_embedding_document
+                with st.spinner("Retrieving evidence and generating an answer..."):
+                    result = answer_question(
+                        rag_question,
+                        customer_id=customer_id.strip() or None,
+                        account_id=account_id.strip() or None,
+                        top_k=RAG_TOP_K,
+                        on_chunk=display_answer_chunk,
                     )
-                st.success(f"Generated {len(generated_embeddings)} embeddings.")
-            except (FileNotFoundError, OSError, ValueError) as error:
-                st.error(f"Could not generate embeddings: {error}")
 
-        embedding_inventory = get_embedding_inventory(selected_embedding_document)
-        if embedding_inventory.empty:
-            st.info("No embeddings have been generated for this document yet.")
-        else:
-            st.dataframe(embedding_inventory, width="stretch", hide_index=True)
-
-    st.divider()
-    st.header("ChromaDB Indexing")
-    if st.button("Index / Reindex Embeddings", key="index_chroma_embeddings"):
-        try:
-            with st.spinner("Indexing embeddings in ChromaDB..."):
-                indexed_count = index_embeddings()
-            st.success(f"Indexed {indexed_count} chunks in ChromaDB.")
-        except (FileNotFoundError, OSError, ValueError) as error:
-            st.error(f"Could not index embeddings: {error}")
-
-st.divider()
-st.header("Semantic Search")
-st.caption("Search documents indexed automatically after upload.")
-
-semantic_question = st.text_input(
-    "Enter a question to search indexed documents",
-    key="semantic_search_question",
-)
-
-if st.button("Search", key="semantic_search"):
-    if not semantic_question.strip():
-        st.warning("Enter a question to search.")
-    else:
-        try:
-            with st.spinner("Searching indexed chunks..."):
-                search_results = search_documents(semantic_question, top_k=5)
-
-            if search_results:
-                display_results = pd.DataFrame(search_results)[
-                    ["document_name", "chunk_number", "chunk_text", "similarity_score"]
-                ].rename(
-                    columns={
-                        "document_name": "Document Name",
-                        "chunk_number": "Chunk Number",
-                        "chunk_text": "Chunk Text",
-                        "similarity_score": "Similarity Score",
-                    }
+                log_customer_rag_interaction(
+                    customer_id.strip(),
+                    result.customer_context is not None,
+                    rag_question.strip(),
+                    result.knowledge_sources,
+                    result.answer,
                 )
-                st.dataframe(display_results, width="stretch", hide_index=True)
-            else:
-                st.info("No indexed chunks found. Index embeddings before searching.")
-        except (FileNotFoundError, OSError, ValueError) as error:
-            st.error(f"Could not search documents: {error}")
+                log_decision_interaction(
+                    result.decision,
+                    result.reason_code,
+                    rag_question.strip(),
+                    customer_id.strip() or None,
+                    result.sources,
+                    result.answer,
+                    result.next_step,
+                )
 
-st.divider()
-st.header("ChromaDB Collection")
-st.caption("Read-only view of the persistent enterprise_support_docs collection.")
-collection_limit = st.number_input(
-    "Maximum records to display",
-    min_value=1,
-    max_value=1000,
-    value=100,
-    step=50,
-    key="chroma_collection_limit",
-)
+                answer_placeholder.markdown(result.answer)
+                decision_styles = {
+                    "RESPOND": ("Response", "#eff6ff", "#1d4ed8"),
+                    "CLARIFY": ("Clarification Required", "#fefce8", "#ca8a04"),
+                    "HUMAN_REVIEW": ("Human Review Required", "#fff7ed", "#c2410c"),
+                    "ESCALATE": ("Escalation Required", "#fef2f2", "#dc2626"),
+                    "NO_EVIDENCE": ("No Evidence", "#f3f4f6", "#4b5563"),
+                }
+                decision_label, decision_background, decision_color = decision_styles[result.decision]
+                reason_label = result.reason_code.replace("_", " ").title()
+                available_accounts = ""
+                if (
+                    result.decision == "CLARIFY"
+                    and result.reason_code == "MULTIPLE_ACCOUNTS_FOUND"
+                    and result.customer_context is not None
+                    and len(result.customer_context.accounts) > 1
+                ):
+                    account_ids = ", ".join(
+                        account.account_id for account in result.customer_context.accounts
+                    )
+                    available_accounts = (
+                        f'<span class="decision-accounts">Available Accounts: {escape(account_ids)}</span>'
+                    )
+                st.html(
+                    f'<div class="decision-strip" style="background:{decision_background};color:{decision_color}">'
+                    f'<div class="decision-primary"><span class="decision-label">Decision</span><span class="decision-value">{escape(decision_label)}</span></div>'
+                    f'<div><span class="decision-label">Reason</span><span class="decision-value">{escape(reason_label)}</span></div>'
+                    f'<div><span class="decision-label">Next Step</span><span class="decision-value">{escape(result.next_step)}</span>{available_accounts}</div>'
+                    "</div>"
+                )
 
-if st.button("Refresh collection view", key="refresh_chroma_collection"):
-    try:
-        with st.spinner("Loading collection records..."):
-            collection_count, collection_records = get_collection_inventory(
-                int(collection_limit)
+                with st.container(key="references"):
+                    st.subheader("📚 References")
+                    source_links = format_source_links(result.sources)
+                    if source_links:
+                        for source_index, (source_name, source_file) in enumerate(source_links):
+                            extension = Path(source_file).suffix if source_file else ""
+                            if extension and source_name.lower().endswith(extension.lower()):
+                                source_name = source_name[:-len(extension)]
+                            source_path = DOCUMENTS_DIR / source_file if source_file else None
+                            if source_path is not None and source_path.is_file():
+                                st.download_button(
+                                    f"📄 {source_name}",
+                                    data=source_path.read_bytes(),
+                                    file_name=source_file,
+                                    key=f"source_link_{source_index}",
+                                    type="tertiary",
+                                )
+                            else:
+                                st.html(f'<div class="reference-item">📄 {escape(source_name)}</div>')
+                    else:
+                        st.write("No supporting sources were found.")
+
+                with st.container(key="customer_context"):
+                    st.subheader("👤 Customer Snapshot")
+                context = result.customer_context
+                if not customer_id.strip():
+                    st.write("No Customer Information Provided")
+                elif context is None:
+                    st.write("No Customer Snapshot Available")
+                    if result.reason_code == "MULTIPLE_ACCOUNT_IDS":
+                        st.info("Provide a single account identifier to view account context.")
+                    elif result.decision == "ESCALATE":
+                        st.info("Account context was not selected for this escalation.")
+                    else:
+                        st.info("No customer was found for this ID.")
+                else:
+                    accounts = context.accounts or [None]
+                    account_rows = [
+                        {
+                            "Customer": context.customer_name or "Not available",
+                            "Segment": context.customer_segment or "Not available",
+                            "Account": account.account_id if account else "Not available",
+                            "Status": (account.account_status or "Not available") if account else "Not available",
+                            "Product": (account.product_name or "Not available") if account else "Not available",
+                            "Plan Tier": (account.plan_tier or "Not available") if account else "Not available",
+                            "Refund Policy": (account.refund_policy_type or "Not available") if account else "Not available",
+                            "SLA": (account.support_sla or "Not available") if account else "Not available",
+                        }
+                        for account in accounts
+                    ]
+                    columns = list(account_rows[0])
+                    headings = "".join(f"<th scope=\"col\">{escape(column)}</th>" for column in columns)
+                    rows = []
+                    for row in account_rows:
+                        cells = []
+                        for column in columns:
+                            value = str(row[column]).strip()
+                            if column == "Status":
+                                status = value.casefold()
+                                if status in {"active", "suspended", "pending"}:
+                                    cells.append(
+                                        f'<td><span class="status-badge status-{status}">{escape(value)}</span></td>'
+                                    )
+                                    continue
+                            elif column == "Refund Policy" and value.casefold() == "contract-specific":
+                                value = "Contract-Specific"
+                            elif column == "SLA":
+                                value = re.sub(r"\s*/\s*", " / ", value)
+                            cells.append(f"<td>{escape(value)}</td>")
+                        rows.append(f"<tr>{''.join(cells)}</tr>")
+                    st.html(
+                        '<div class="context-table-wrapper"><table class="context-table">'
+                        f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody>'
+                        "</table></div>"
+                    )
+                debug_result = result
+            except requests.RequestException:
+                answer_card_placeholder.empty()
+                st.error("Unable to reach Ollama")
+            except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
+                answer_card_placeholder.empty()
+                st.error(f"Could not answer from retrieved documents: {error}")
+
+if show_admin:
+    with tabs["Knowledge Management"]:
+        with st.expander("Document Management"):
+            st.header("Document Upload")
+            uploaded_files = st.file_uploader(
+                "Upload PDF, DOCX, TXT, or Markdown files",
+                type=["pdf", "docx", "txt", "md"],
+                accept_multiple_files=True,
+                key="support_documents",
             )
-        st.session_state["chroma_collection_snapshot"] = {
-                "count": collection_count,
-                "records": collection_records,
-            }
-    except (OSError, RuntimeError, ValueError) as error:
-        st.error(f"Could not load the ChromaDB collection: {error}")
 
-collection_snapshot = st.session_state.get("chroma_collection_snapshot")
-if collection_snapshot is None:
-    st.info("Refresh the view to inspect the current ChromaDB collection.")
-else:
-    st.metric("Indexed chunks", collection_snapshot["count"])
-    collection_records = collection_snapshot["records"]
-    if not collection_records:
-        st.info("The collection is empty. Index embeddings before viewing records.")
-    else:
-        collection_table = pd.DataFrame(collection_records)[
-            [
-                "chunk_id",
-                "document_name",
-                "chunk_number",
-                "chunk_text",
-                "embedding_dimensions",
-            ]
-        ].rename(
-            columns={
-                "chunk_id": "Chunk ID",
-                "document_name": "Document Name",
-                "chunk_number": "Chunk Number",
-                "chunk_text": "Chunk Text",
-                "embedding_dimensions": "Vector Dimensions",
-            }
-        )
-        st.dataframe(collection_table, width="stretch", hide_index=True)
+            if st.button(
+                "Upload and Process Documents",
+                disabled=not uploaded_files,
+                key="upload_process_documents",
+            ):
+                with st.status("Processing uploaded documents...", expanded=True) as processing:
+                    summary = process_uploaded_documents(
+                        uploaded_files,
+                        progress_callback=processing.write,
+                    )
+                    processing.update(
+                        label=(
+                            "Processing finished with errors"
+                            if summary["errors"]
+                            else "Documents are ready for search"
+                        ),
+                        state="error" if summary["errors"] else "complete",
+                    )
 
-        selected_chunk_id = st.selectbox(
-            "Inspect stored vector",
-            [record["chunk_id"] for record in collection_records],
-            key="inspect_chroma_vector",
-        )
-        selected_record = next(
-            record
-            for record in collection_records
-            if record["chunk_id"] == selected_chunk_id
-        )
-        with st.expander("Show raw embedding vector"):
-            st.json(selected_record["embedding_vector"])
+                st.subheader("Processing Summary")
+                summary_columns = st.columns(4)
+                summary_columns[0].metric("Documents Processed", summary["documents_processed"])
+                summary_columns[1].metric("Chunks Generated", summary["chunks_generated"])
+                summary_columns[2].metric("Embeddings Generated", summary["embeddings_generated"])
+                summary_columns[3].metric("Indexed Records", summary["indexed_records"])
+                for error in summary["errors"]:
+                    st.error(error)
+
+            st.subheader("Document Inventory")
+            document_inventory = get_document_inventory()
+            st.dataframe(document_inventory, width="stretch", hide_index=True)
+
+if show_developer:
+    with tabs["Developer Tools"]:
+        if not show_admin:
+            document_inventory = get_document_inventory()
+
+        with st.expander("Developer/Test: Direct Phi3 Chat"):
+            st.caption("This optional path bypasses retrieval and sends the question directly to Phi3.")
+            direct_question = st.text_area(
+                "Enter a direct model test question",
+                height=100,
+                key="developer_direct_question",
+            )
+
+            if st.button("Send directly to Phi3", key="direct_phi3_submit"):
+                if not direct_question.strip():
+                    st.warning("Enter a question to ask Phi3.")
+                else:
+                    direct_prompt = (
+                        f"{system_prompt.strip()}\n\nCustomer Question:\n\n"
+                        f"{direct_question.strip()}"
+                    ).strip()
+                    direct_response_placeholder = st.empty()
+                    direct_response_chunks = []
+
+                    try:
+                        with st.spinner("Generating direct Phi3 response..."):
+                            for chunk in generate_response_stream(
+                                direct_prompt,
+                                model=MODEL_NAME,
+                            ):
+                                direct_response_chunks.append(chunk)
+                                direct_response_placeholder.markdown(
+                                    "".join(direct_response_chunks)
+                                )
+
+                        direct_response = "".join(direct_response_chunks)
+                        log_interaction(direct_question.strip(), direct_response, MODEL_NAME)
+                        direct_response_placeholder.markdown(direct_response)
+                    except requests.RequestException:
+                        direct_response_placeholder.empty()
+                        st.error("Unable to reach Ollama")
+
+        with st.expander("Developer Tools / Advanced Actions"):
+            st.caption("Manual processing tools for troubleshooting or reprocessing documents.")
+
+            st.header("Generate Chunks")
+            document_names = document_inventory["document_name"].dropna().astype(str).unique().tolist()
+
+            if not document_names:
+                st.info("Upload a document before generating chunks.")
+            else:
+                selected_document = st.selectbox("Select uploaded document", document_names)
+
+                if st.button("Generate Chunks", key="generate_chunks"):
+                    try:
+                        document_text = read_document_text(selected_document)
+                        generated_chunks = chunk_document(selected_document, document_text)
+                        save_chunks(generated_chunks)
+                        st.success(f"Generated and saved {len(generated_chunks)} chunks.")
+                    except (FileNotFoundError, OSError, ValueError) as error:
+                        st.error(f"Could not generate chunks: {error}")
+
+                saved_chunks = get_saved_chunks(selected_document)
+                if saved_chunks.empty:
+                    st.info("No chunks have been generated for this document yet.")
+                else:
+                    display_chunks = saved_chunks[
+                        ["document_name", "chunk_number", "chunk_text"]
+                    ].rename(
+                        columns={
+                            "document_name": "Document Name",
+                            "chunk_number": "Chunk Number",
+                            "chunk_text": "Chunk Text",
+                        }
+                    )
+                    st.dataframe(display_chunks, width="stretch", hide_index=True)
+
+            st.divider()
+            st.header("Embeddings")
+            chunk_inventory = get_saved_chunks()
+            chunk_document_names = (
+                chunk_inventory["document_name"].dropna().astype(str).unique().tolist()
+            )
+
+            if not chunk_document_names:
+                st.info("Generate document chunks before creating embeddings.")
+            else:
+                selected_embedding_document = st.selectbox(
+                    "Select document for embeddings",
+                    chunk_document_names,
+                    key="embedding_document",
+                )
+
+                if st.button("Generate embeddings", key="generate_embeddings"):
+                    try:
+                        with st.spinner("Generating embeddings..."):
+                            generated_embeddings = generate_embeddings_for_document(
+                                selected_embedding_document
+                            )
+                        st.success(f"Generated {len(generated_embeddings)} embeddings.")
+                    except (FileNotFoundError, OSError, ValueError) as error:
+                        st.error(f"Could not generate embeddings: {error}")
+
+                embedding_inventory = get_embedding_inventory(selected_embedding_document)
+                if embedding_inventory.empty:
+                    st.info("No embeddings have been generated for this document yet.")
+                else:
+                    st.dataframe(embedding_inventory, width="stretch", hide_index=True)
+
+            st.divider()
+            st.header("ChromaDB Indexing")
+            if st.button("Index / Reindex Embeddings", key="index_chroma_embeddings"):
+                try:
+                    with st.spinner("Indexing embeddings in ChromaDB..."):
+                        indexed_count = index_embeddings()
+                    st.success(f"Indexed {indexed_count} chunks in ChromaDB.")
+                except (FileNotFoundError, OSError, ValueError) as error:
+                    st.error(f"Could not index embeddings: {error}")
+
+        with st.expander("Diagnostics / Semantic Search"):
+            st.header("Semantic Search")
+            st.caption("Search documents indexed automatically after upload.")
+            if debug_result is not None and debug_result.customer_context is not None:
+                st.caption(
+                    f"Recent ticket records included in context: {len(debug_result.customer_context.tickets)}"
+                )
+
+            semantic_question = st.text_input(
+                "Enter a question to search indexed documents",
+                key="semantic_search_question",
+            )
+
+            if st.button("Search", key="semantic_search"):
+                if not semantic_question.strip():
+                    st.warning("Enter a question to search.")
+                else:
+                    try:
+                        with st.spinner("Searching indexed chunks..."):
+                            search_results = search_documents(semantic_question, top_k=5)
+
+                        if search_results:
+                            display_results = pd.DataFrame(search_results)[
+                                ["document_name", "chunk_number", "chunk_text", "similarity_score"]
+                            ].rename(
+                                columns={
+                                    "document_name": "Document Name",
+                                    "chunk_number": "Chunk Number",
+                                    "chunk_text": "Chunk Text",
+                                    "similarity_score": "Similarity Score",
+                                }
+                            )
+                            st.dataframe(display_results, width="stretch", hide_index=True)
+                        else:
+                            st.info("No indexed chunks found. Index embeddings before searching.")
+                    except (FileNotFoundError, OSError, ValueError) as error:
+                        st.error(f"Could not search documents: {error}")
+
+        with st.expander("ChromaDB Viewer"):
+            st.header("ChromaDB Collection")
+            st.caption("Read-only view of the persistent enterprise_support_docs collection.")
+            collection_limit = st.number_input(
+                "Maximum records to display",
+                min_value=1,
+                max_value=1000,
+                value=100,
+                step=50,
+                key="chroma_collection_limit",
+            )
+
+            if st.button("Refresh collection view", key="refresh_chroma_collection"):
+                try:
+                    with st.spinner("Loading collection records..."):
+                        collection_count, collection_records = get_collection_inventory(
+                            int(collection_limit)
+                        )
+                    st.session_state["chroma_collection_snapshot"] = {
+                            "count": collection_count,
+                            "records": collection_records,
+                        }
+                except (OSError, RuntimeError, ValueError) as error:
+                    st.error(f"Could not load the ChromaDB collection: {error}")
+
+            collection_snapshot = st.session_state.get("chroma_collection_snapshot")
+            if collection_snapshot is None:
+                st.info("Refresh the view to inspect the current ChromaDB collection.")
+            else:
+                st.metric("Indexed chunks", collection_snapshot["count"])
+                collection_records = collection_snapshot["records"]
+                if not collection_records:
+                    st.info("The collection is empty. Index embeddings before viewing records.")
+                else:
+                    collection_table = pd.DataFrame(collection_records)[
+                        [
+                            "chunk_id",
+                            "document_name",
+                            "chunk_number",
+                            "chunk_text",
+                            "embedding_dimensions",
+                        ]
+                    ].rename(
+                        columns={
+                            "chunk_id": "Chunk ID",
+                            "document_name": "Document Name",
+                            "chunk_number": "Chunk Number",
+                            "chunk_text": "Chunk Text",
+                            "embedding_dimensions": "Vector Dimensions",
+                        }
+                    )
+                    st.dataframe(collection_table, width="stretch", hide_index=True)
+
+                    selected_chunk_id = st.selectbox(
+                        "Inspect stored vector",
+                        [record["chunk_id"] for record in collection_records],
+                        key="inspect_chroma_vector",
+                    )
+                    selected_record = next(
+                        record
+                        for record in collection_records
+                        if record["chunk_id"] == selected_chunk_id
+                    )
+                    with st.expander("Show raw embedding vector"):
+                        st.json(selected_record["embedding_vector"])
+
+        if debug_result is not None:
+            with st.expander("Debug: Final prompt sent to Phi3"):
+                if debug_result.debug_prompt is None:
+                    st.info(f"Phi3 was not called for the {debug_result.decision} decision.")
+                else:
+                    st.code(debug_result.debug_prompt, language=None)
