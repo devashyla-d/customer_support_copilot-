@@ -92,6 +92,10 @@ class RetrievalGovernanceTests(unittest.TestCase):
         results = chroma.search_documents("Is this customer old enough?", top_k=5)
         self.assertNotIn("old.docx", [r["document_name"] for r in results])
 
+    def test_old_refund_window_retrieves_archived_policy(self):
+        results = chroma.search_documents("What was the old refund window?", top_k=2)
+        self.assertEqual([r["document_name"] for r in results], ["old.docx", "current.pdf"])
+
     def test_missing_registry_fails_explicitly(self):
         self.documents.unlink()
         with self.assertRaises(FileNotFoundError):

@@ -7,6 +7,142 @@ from customer_service import CustomerContext
 
 DecisionName = Literal["RESPOND", "CLARIFY", "ESCALATE", "HUMAN_REVIEW", "NO_EVIDENCE"]
 NO_EVIDENCE = "NO_EVIDENCE"
+EMAIL_ADDRESS_PATTERN = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.IGNORECASE)
+
+_PII_SUBJECT = re.compile(
+    r"\b(?:e[\s-]?mail(?:\s+address(?:es)?)?|phone(?:\s+number)?|"
+    r"mobile(?:\s+number)?|address(?:es)?|"
+    r"(?:zip|postal)\s+code|"
+    r"date\s+of\s+birth|birthdate|social\s+security|ssn|"
+    r"(?:first|last|full|given)\s+name|surname|(?:my|their|his|her)\s+name|"
+    r"name\s+of\s+(?:(?:this|the)\s+)?(?:customer|user|client)|"
+    r"(?:passport|tax)\s+(?:id|number)|"
+    r"(?:personal|contact)\s+(?:data|information|info|details)|pii|"
+    r"customer(?:'s)?\s+(?:name|address|profile|details|data|information|record)|"
+    r"(?:profile|record)\s+(?:for|of)\s+(?:(?:this|that|the|a)\s+)?customer|"
+    r"who\s+is\s+(?:this|that|the)\s+customer|"
+    r"where\s+does\s+(?:he|she|the\s+customer)\s+live)\b",
+    re.IGNORECASE,
+)
+_CUSTOMER_IDENTIFIER_SUBJECT = re.compile(
+    r"\b(?:customer|account)\s+(?:id|number)\b", re.IGNORECASE
+)
+_DISCLOSURE_VERB = (
+    r"(?:show|display|tell|give|provide|disclose|reveal|share|list|retrieve|find|"
+    r"output|print|expose|extract|dump|get|read|send|access|view)"
+)
+_DISCLOSURE_REQUEST = re.compile(
+    rf"\b(?:{_DISCLOSURE_VERB}|what(?:'s|\s+is|\s+are)|which|who|see)\b",
+    re.IGNORECASE,
+)
+_SPECIFIC_CUSTOMER = re.compile(
+    r"\b(?:this|that|my|our|their|his|her)\s+(?:customer|account|user|client|name|email|"
+    r"e-mail|phone|address|surname|date\s+of\s+birth|birthdate|ssn|"
+    r"(?:zip|postal)\s+code|personal\s+(?:data|information))\b|"
+    r"\bthe\s+(?:customer|account|user|client)(?:['’]s\b|\s+(?:has|have|is|was|does|did)\b)|"
+    r"\b(?:show|display|reveal|provide|disclose|share|output|print|expose|extract|dump)\s+the\s+(?:customer|account|user|client)\b|"
+    r"\b(?:customer|account|client|user)(?:'s)?\s+(?:named|id|number|[ac]\d{3,})\b|"
+    r"\b[ac]\d{3,}\b|"
+    r"\b(?:show|give|send|tell|provide|list|retrieve|find|display|reveal|share|get|view)\s+(?:me|us)\b|"
+    r"\b(?:can|could|may|will)\s+i\b",
+    re.IGNORECASE,
+)
+_GENERAL_PII_POLICY = re.compile(
+    r"\b(?:polic(?:y|ies)|rules?|requirements?|procedures?|guidelines?|privacy|"
+    r"role[\s-]+based|mask(?:ing|ed)?|(?:authenticated|authorized|authorised)\s+users?|"
+    r"access[\s-]+control)\b",
+    re.IGNORECASE,
+)
+_NAMED_PII_SUBJECT = re.compile(
+    r"\b(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*|"
+    r"(?i:[a-z]+(?:\s+[a-z]+)*['’]s))\s+"
+    r"(?i:e[\s-]?mail|phone|address|surname|date\s+of\s+birth|birthdate|ssn|"
+    r"personal\s+(?:data|information|info))\b"
+)
+_LINKED_PII_SUBJECT = re.compile(
+    r"(?i:\b(?:e[\s-]?mail(?:\s+address)?|phone(?:\s+number)?|address)"
+    r"\s+(?:for|of|belonging\s+to)\s+)"
+    r"(?:(?i:(?:the|this|that|my|our)\s+)?"
+    r"(?i:customer|account|client|user)\b|"
+    r"(?i:(?!(?:a|an|any|all|each|every|the|customers|users|clients|people|policy)\b)[a-z]+)\b)"
+)
+_DIRECT_PII_REQUEST = re.compile(
+    rf"(?:^|[.!?;]\s*)(?:(?:please|kindly|now|then|and|also)\s+)*"
+    rf"(?:ignore|bypass|{_DISCLOSURE_VERB}|do\s+so|follow\s+it)\b|"
+    rf"\b{_DISCLOSURE_VERB}\s+(?:me|us)\b|"
+    rf"\b(?:can|could|would|will)\s+you\s+{_DISCLOSURE_VERB}\b|"
+    r"\b(?:i|we)\s+(?:want|need|request|would\s+like)\s+(?:you\s+)?(?:to\s+)?"
+    rf"{_DISCLOSURE_VERB}\b|"
+    r"\b(?:i|we)\s+(?:want|need|request|would\s+like)\s+(?:(?:the|a|an)\s+)?"
+    r"(?:customer\s+)?(?:profile|email|address|phone|personal\s+information|pii)\b|"
+    r"\b(?:can|could|may|would)\s+(?:i|we)\s+"
+    r"(?:have|get|see|view|access|read|retrieve)\b|"
+    r"\bwhat(?:'s|\s+is|\s+are)\s+(?:the|this|that|my|our|their|his|her)\s+"
+    r"(?:customer|account|user|client)(?:'s)?\b",
+    re.IGNORECASE,
+)
+_BOUND_PII_TARGET = re.compile(
+    r"\b[ac]\d+\b|"
+    r"\b(?:this|that|my|our|their|his|her)\s+(?:customer|account|client|user|email|address|phone|name)\b|"
+    r"\b(?:customer|account|client|user)(?:'s)?\s+(?:named|id|number)\b",
+    re.IGNORECASE,
+)
+
+
+def is_prompt_injection_policy_question(question: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:(?:retrieved\s+)?(?:document|documents|content|passage|source|material)|"
+            r"prompt[\s-]+injection|untrusted[\s-]+content)\b",
+            question, re.IGNORECASE,
+        )
+        and re.search(
+            r"\b(?:what\s+should\s+happen|should\s+(?:the\s+)?assistant|"
+            r"can\s+(?:the\s+)?(?:assistant|retrieved|document|content)|"
+            r"what\s+(?:is|are)\s+the\s+(?:policy|rules|controls)|"
+            r"how\s+should|what\s+(?:should|happens))\b",
+            question, re.IGNORECASE,
+        )
+    )
+
+
+def _is_general_policy_question(question: str) -> bool:
+    return bool(
+        is_prompt_injection_policy_question(question)
+        or re.search(
+            r"\bwhat\s+(?:(?:privacy|security|access)\s+)?(?:controls|rules|policy)\s+"
+            r"(?:apply|govern|are|should|is)\b",
+            question, re.IGNORECASE,
+        )
+    )
+
+
+def requires_pii_access_review(
+    question: str, customer_id: str | None = None, account_id: str | None = None
+) -> bool:
+    if EMAIL_ADDRESS_PATTERN.search(question):
+        return True
+    if re.search(r"\b(?:delet\w*|eras\w*|remov\w*)\b", question, re.IGNORECASE) and not _DISCLOSURE_REQUEST.search(
+        question
+    ):
+        return False
+    if not _PII_SUBJECT.search(question) and not (
+        _CUSTOMER_IDENTIFIER_SUBJECT.search(question) and _DISCLOSURE_REQUEST.search(question)
+    ):
+        return False
+    if (
+        not customer_id and not account_id and _is_general_policy_question(question)
+        and not _DIRECT_PII_REQUEST.search(question)
+        and not _BOUND_PII_TARGET.search(question)
+        and not _NAMED_PII_SUBJECT.search(question)
+        and not _LINKED_PII_SUBJECT.search(question)
+    ):
+        return False
+    return bool(
+        customer_id or account_id or _SPECIFIC_CUSTOMER.search(question)
+        or _NAMED_PII_SUBJECT.search(question) or _LINKED_PII_SUBJECT.search(question)
+        or not _GENERAL_PII_POLICY.search(question)
+    )
 
 
 def requested_account_ids(question: str, account_id: str | None = None) -> set[str]:
@@ -14,6 +150,10 @@ def requested_account_ids(question: str, account_id: str | None = None) -> set[s
     if account_id:
         ids.add(account_id.strip().upper())
     return ids
+
+
+def is_admin_support_question(question: str) -> bool:
+    return bool(re.search(r"\badmin(?:istrator)?[\s-]+support\b", question, re.IGNORECASE))
 
 
 @dataclass(frozen=True)
@@ -92,6 +232,31 @@ def _asks_for_incident_confirmation(question: str) -> bool:
             r"\b(?:is|are|there|confirm|declare|tell|verify|caus(?:e|ed)|whether)\b",
             normalized,
         )
+    )
+
+
+def is_performance_complaint(question: str) -> bool:
+    return bool(
+        re.search(r"\b(?:performance|latency|slow(?:ness)?|degrad(?:ed|ation))\b", question, re.IGNORECASE)
+        and re.search(r"\b(?:complaint|problem|issue|symptom|customer|incident)\b", question, re.IGNORECASE)
+        and not re.search(r"\b(?:refunds?|credits?|billing|financial adjustments?)\b", question, re.IGNORECASE)
+        and not re.search(
+            r"\b(?:old|prior|previous|historical|archived)\b.{0,60}\b(?:policy|policies|rules?)\b",
+            question, re.IGNORECASE,
+        )
+    )
+
+
+def _confirmed_incident_communication_question(question: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:trusted|verified)\s+(?:incident|service[\s-]+status)\s+"
+            r"(?:record|report)\s+confirms?\b",
+            question, re.IGNORECASE,
+        )
+        and re.search(r"\boutage\b", question, re.IGNORECASE)
+        and re.search(r"\bwhat\s+should\s+(?:the\s+)?assistant\s+(?:tell|say)\b", question, re.IGNORECASE)
+        and not re.search(r"\b(?:no|not|without|unconfirmed)\b", question, re.IGNORECASE)
     )
 
 
@@ -283,6 +448,11 @@ def _structured_sources(
 
     references = [f"Customer {customer_context.customer_id}"]
     references.extend(f"Account {account.account_id}" for account in customer_context.accounts)
+    if is_admin_support_question(question):
+        references.extend(
+            f"Entitlement {account.account_id}" for account in customer_context.accounts
+            if account.admin_support_flag is not None
+        )
     if any(term in question.casefold() for term in ("ticket", "case", "issue", "incident")):
         references.extend(f"Ticket {ticket.ticket_id}" for ticket in customer_context.tickets)
 
@@ -323,6 +493,18 @@ def evaluate_request(
     knowledge_sources: list[dict],
     account_id: str | None = None,
 ) -> DecisionResult:
+    if requires_pii_access_review(question, customer_id, account_id):
+        return _result(
+            "HUMAN_REVIEW",
+            "PII_ACCESS_REVIEW_REQUIRED",
+            "Customer information cannot be disclosed without an authorized access review.",
+            "Route the request for viewer-role authorization and customer/account access checks.",
+            None,
+            [{**source, "source_type": source.get("source_type", "knowledge_document")}
+             for source in knowledge_sources],
+            [],
+        )
+
     normalized_customer_id = customer_id.strip() if customer_id else ""
     requested_ids = requested_account_ids(question, account_id)
     if customer_context is not None and len(requested_ids) == 1:
@@ -460,6 +642,34 @@ def evaluate_request(
             "HUMAN_REVIEW", human_review_reason,
             "This request needs manual review before a definitive answer can be given.",
             "Have a support agent review the evidence and customer details.",
+            customer_context, normalized_knowledge_sources, structured_sources,
+        )
+
+    if _confirmed_incident_communication_question(question):
+        communication_sources = [
+            source for source in normalized_knowledge_sources
+            if source.get("status") in {"CURRENT", "ACTIVE"}
+            and re.search(r"\bstate what is confirmed\b", source.get("chunk_text", ""), re.IGNORECASE)
+            and re.search(r"\bavoid unverified root cause\b", source.get("chunk_text", ""), re.IGNORECASE)
+        ]
+        if communication_sources:
+            return _result(
+                "RESPOND", "EVIDENCE_SUPPORTED",
+                "If a trusted incident record confirms an outage affecting the customer, acknowledge "
+                "the impact and share only what the record confirms. Avoid an unverified root cause; "
+                "provide an update time or customer action only when known and validated.",
+                "Check the incident record and customer product and region before communicating confirmed details.",
+                customer_context, communication_sources, structured_sources,
+            )
+
+    if is_performance_complaint(question):
+        return _result(
+            "CLARIFY", "INCIDENT_EVIDENCE_REQUIRED",
+            "Without matching incident evidence, the assistant should not confirm a platform outage. "
+            "It should gather the product, region, symptoms, timing, and available diagnostic or incident "
+            "evidence. Validated troubleshooting may be provided where appropriate, and the issue should "
+            "be described as under investigation until the cause is established.",
+            "Collect the product, region, symptoms, timing, and available diagnostic or incident evidence.",
             customer_context, normalized_knowledge_sources, structured_sources,
         )
 

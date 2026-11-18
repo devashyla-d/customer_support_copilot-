@@ -6,8 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import customer_service
+import config
 import pandas as pd
 import rag.rag_service as rag_service
+import streamlit as st
 from decision_engine.decision_service import DecisionResult
 from streamlit.testing.v1 import AppTest
 
@@ -24,6 +26,9 @@ def source(text="Approved policy requires identity verification and approval."):
 
 class GoldenAccountResolutionTests(unittest.TestCase):
     def setUp(self):
+        flag_patch = patch.object(config, "ENFORCE_CUSTOMER_AUTHORIZATION", False)
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         database = Path(self.directory.name) / "test.db"
@@ -56,7 +61,7 @@ class GoldenAccountResolutionTests(unittest.TestCase):
                     ('C0002','A00002','P1','Suspended','2024-11-06',NULL,1,NULL,100),
                     ('C0002','A00003','P2','Active','2025-06-03',NULL,1,NULL,10);
                 INSERT INTO entitlements VALUES
-                    ('A00001','P1-1h','Contract-specific',NULL,NULL),
+                    ('A00001','P1-1h','Contract-specific','Y',NULL),
                     ('A00002','P1-1h','Contract-specific',NULL,NULL),
                     ('A00003','P2-4h','30-day',NULL,NULL);
                 INSERT INTO support_tickets VALUES
@@ -176,6 +181,51 @@ class GoldenAccountResolutionTests(unittest.TestCase):
         self.assertNotIn("A00002", prompt)
         self.assertEqual([a.account_id for a in result.customer_context.accounts], ["A00003"])
 
+    def test_admin_support_uses_entitlement_and_verification_evidence(self):
+        entitlement = {**source(
+            "The admin_support_flag and product tier determine support scope."
+        ), "chunk_id": "entitlement", "document_name": "entitlement.pdf"}
+        identity = {**source(
+            "Accounts with admin_support_flag = Y may receive guided administrator support, "
+            "but identity verification and approval requirements remain."
+        ), "chunk_id": "identity"}
+        with patch.object(
+            rag_service, "search_documents", side_effect=[[entitlement], [identity]]
+        ) as search, patch.object(
+            rag_service, "generate_response", return_value="Guided support requires verification."
+        ) as generate, patch.object(rag_service, "log_generation_diagnostics") as diagnostics:
+            result = rag_service.answer_question(
+                "Why is admin support available?", customer_id="C0001", account_id="A00001"
+            )
+        self.assertEqual((result.decision, result.reason_code), ("RESPOND", "EVIDENCE_SUPPORTED"))
+        self.assertEqual(result.customer_context.accounts[0].admin_support_flag, "Y")
+        prompt = generate.call_args.args[0]
+        self.assertIn("Admin Support Flag (admin_support_flag): Y", prompt)
+        self.assertIn(identity["chunk_text"], prompt)
+        self.assertIn(entitlement["chunk_text"], prompt)
+        self.assertNotIn("Aria", prompt)
+        self.assertEqual({source["chunk_id"] for source in result.knowledge_sources}, {"identity", "entitlement"})
+        self.assertTrue(any(source.get("source_type") == "customer_context" for source in result.sources))
+        self.assertIn("Entitlement A00001", [source.get("reference") for source in result.sources])
+        self.assertEqual(search.call_count, 2)
+        self.assertIsNone(diagnostics.call_args.args[3])
+        self.assertIsNone(diagnostics.call_args.args[4])
+
+    def test_seat_planning_customer_context_includes_product_sku(self):
+        context = customer_service.get_customer_context("C0001", "A00001")
+        self.assertIn(
+            "Product SKU: P1",
+            rag_service._build_customer_context(context, include_product_sku=True),
+        )
+        self.assertNotIn("Product SKU:", rag_service._build_customer_context(context))
+
+    def test_invalid_identifiers_are_rejected_before_lookup(self):
+        with patch.object(rag_service, "get_customer_context", side_effect=AssertionError("Unexpected lookup")):
+            for customer_id, account_id in (("bad", "A00001"), ("C0001", "invalid")):
+                with self.subTest(customer_id=customer_id, account_id=account_id):
+                    with self.assertRaises(ValueError):
+                        rag_service.answer_question("What product is on this account?", customer_id, account_id=account_id)
+
     def test_multi_account_without_selection_clarifies(self):
         result, generate = self.ask("What product is on this account?", "C0002")
         self.assertEqual((result.decision, result.reason_code),
@@ -192,6 +242,23 @@ class GoldenAccountResolutionTests(unittest.TestCase):
                 result, generate = self.ask(question, "C0002", account)
                 self.assertEqual((result.decision, result.reason_code), ("CLARIFY", reason))
                 generate.assert_not_called()
+
+    def test_authorization_blocks_another_customers_account_before_lookup(self):
+        with patch.object(config, "ENFORCE_CUSTOMER_AUTHORIZATION", True), patch.object(
+            customer_service.sqlite3, "connect", side_effect=AssertionError("Unexpected SQLite lookup")
+        ), patch.object(
+            rag_service, "generate_response", side_effect=AssertionError("Unexpected model call")
+        ):
+            result = rag_service.answer_question(
+                "What product and SLA apply?", customer_id="C0001", account_id="A00002"
+            )
+        self.assertEqual(
+            (result.decision, result.reason_code),
+            ("HUMAN_REVIEW", "CUSTOMER_ACCESS_AUTHORIZATION_REQUIRED"),
+        )
+        self.assertIsNone(result.customer_context)
+        self.assertIsNone(result.debug_prompt)
+        self.assertEqual(result.sources, [])
 
     def test_g03_preserves_verification_and_approval_guidance(self):
         result, generate = self.ask(
@@ -296,16 +363,18 @@ class GoldenAccountResolutionTests(unittest.TestCase):
 
             self.assertFalse(app.exception)
             self.assertIn("Final answer.", [element.value for element in app.markdown])
-            self.assertIn("Not Provided", [element.value for element in app.markdown])
+            self.assertIn("No Customer Information Provided", [element.value for element in app.markdown])
+            expected_decision = {
+                "HUMAN_REVIEW": "HUMAN_APPROVAL", "NO_EVIDENCE": "No Evidence",
+            }.get(decision, decision)
+            rendered_html = "\n".join(element.proto.body for element in app.html)
+            self.assertIn(f">{expected_decision}</span>", rendered_html)
             colors = {
-                "RESPOND": "blue", "CLARIFY": "yellow", "HUMAN_REVIEW": "orange",
-                "ESCALATE": "red", "NO_EVIDENCE": "gray",
+                "RESPOND": "#eff6ff", "CLARIFY": "#fefce8", "HUMAN_REVIEW": "#fff7ed",
+                "ESCALATE": "#fef2f2", "NO_EVIDENCE": "#f3f4f6",
             }
-            self.assertIn(
-                f":{colors[decision]}-badge[{decision}]",
-                [element.value for element in app.markdown],
-            )
-            self.assertEqual(app.get("download_button")[0].proto.label, "📄 Support Policy.pdf")
+            self.assertIn(f"background:{colors[decision]}", rendered_html)
+            self.assertEqual(app.get("download_button")[0].proto.label, "📄 Support Policy")
             self.assertNotIn("Chunk 7", "\n".join(element.value for element in app.markdown))
             rag_log.assert_called_once()
             decision_log.assert_called_once()
@@ -313,6 +382,250 @@ class GoldenAccountResolutionTests(unittest.TestCase):
                          "Developer Tools / Advanced Actions", "Diagnostics / Semantic Search",
                          "ChromaDB Viewer", "Debug: Final prompt sent to Phi3"):
                 self.assertFalse(next(expander for expander in app.expander if expander.label == name).proto.expanded)
+
+    def test_ui_shows_authorization_denial_without_customer_snapshot(self):
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        with (
+            patch.object(config, "ENFORCE_CUSTOMER_AUTHORIZATION", True),
+            patch.object(customer_service.sqlite3, "connect", side_effect=AssertionError("Unexpected SQLite lookup")),
+            patch.object(rag_service, "search_documents", side_effect=AssertionError("Unexpected retrieval")),
+            patch.object(rag_service, "generate_response_stream", side_effect=AssertionError("Unexpected model call")),
+            patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+            patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+            patch("logs.logger.log_customer_rag_interaction"),
+            patch("logs.logger.log_decision_interaction"),
+        ):
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"),
+                default_timeout=30,
+            ).run()
+            app.text_input(key="rag_customer_id").set_value("C0001")
+            app.text_input(key="rag_account_id").set_value("A00002")
+            app.text_area(key="rag_question").set_value("What product is on this account?")
+            app.button(key="ask_rag_question").click().run()
+
+        self.assertFalse(app.exception)
+        self.assertIn("Customer access authorization is required.", [element.value for element in app.info])
+        self.assertNotIn("No customer was found for this ID.", [element.value for element in app.info])
+        self.assertIn("No Customer Snapshot Available", [element.value for element in app.markdown])
+        rendered_html = "\n".join(element.proto.body for element in app.html)
+        self.assertIn(">HUMAN_APPROVAL</span>", rendered_html)
+        self.assertNotIn("Customer Two", rendered_html)
+        self.assertNotIn("A00002", rendered_html)
+
+    def test_ui_clears_stale_authorization_denial_when_gate_is_disabled(self):
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30)
+        app.session_state["rag_current_result"] = DecisionResult(
+            decision="HUMAN_REVIEW", reason_code="CUSTOMER_ACCESS_AUTHORIZATION_REQUIRED",
+            answer="Customer access authorization is required.", sources=[], next_step="Verify access.",
+        )
+        app.session_state["rag_result_customer_id"] = "C0001"
+        with patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory), patch(
+            "ingestion.chunker.get_saved_chunks", return_value=empty_inventory
+        ):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertIsNone(app.session_state["rag_current_result"])
+        self.assertNotIn("Customer access authorization is required.", [element.value for element in app.info])
+        self.assertFalse(any("Viewer" in widget.label for widget in app.selectbox))
+
+    def test_ui_shows_customer_snapshot_with_gate_disabled(self):
+        evidence = {**source(
+            "The admin_support_flag determines support scope and does not waive identity verification."
+        ), "status": "CURRENT"}
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        with (
+            patch.object(rag_service, "search_documents", return_value=[evidence]),
+            patch.object(rag_service, "generate_response_stream", return_value=iter(["Guided support."])),
+            patch.object(rag_service, "log_generation_diagnostics"),
+            patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+            patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+            patch("logs.logger.log_customer_rag_interaction"),
+            patch("logs.logger.log_decision_interaction"),
+        ):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            app.text_input(key="rag_customer_id").set_value("C0001")
+            app.text_input(key="rag_account_id").set_value("A00001")
+            app.text_area(key="rag_question").set_value("Why is admin support available?")
+            app.button(key="ask_rag_question").click().run()
+        self.assertFalse(app.exception)
+        rendered_html = "\n".join(element.proto.body for element in app.html)
+        self.assertIn(">RESPOND</span>", rendered_html)
+        self.assertIn("A00001", rendered_html)
+        self.assertIn("DataCloud", rendered_html)
+        self.assertIn("Aria", rendered_html)
+        self.assertNotIn("Customer Access Authorization Required", rendered_html)
+        self.assertFalse(any("Viewer" in widget.label for widget in app.selectbox))
+
+    def test_ui_replaces_consecutive_results_and_preserves_input_state(self):
+        context = customer_service.get_customer_context("C0002", "A00003")
+        results = [
+            DecisionResult(
+                decision="HUMAN_REVIEW", reason_code="OLD_REASON", answer="G08 answer.",
+                sources=[{"document_name": "Old_Reference.pdf"}],
+                next_step="Old next step.", customer_context=context,
+            ),
+            DecisionResult(
+                decision="RESPOND", reason_code="NEW_REASON", answer="G09 answer.",
+                sources=[{"document_name": "New_Reference.pdf"}],
+                next_step="New next step.",
+            ),
+            DecisionResult(
+                decision="NO_EVIDENCE", reason_code="NO_SUPPORTING_EVIDENCE",
+                answer="The available approved sources do not provide enough evidence for a reliable answer.",
+                sources=[], next_step="Add evidence.",
+            ),
+        ]
+        observed_states = []
+
+        def answer_question(*args, **kwargs):
+            observed_states.append((
+                st.session_state["rag_current_result"],
+                st.session_state["rag_is_processing"],
+            ))
+            kwargs["on_chunk"]("New streamed text.")
+            return results[len(observed_states) - 1]
+
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        with (
+            patch.object(rag_service, "answer_question", side_effect=answer_question) as answer,
+            patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+            patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+            patch("logs.logger.log_customer_rag_interaction") as rag_log,
+            patch("logs.logger.log_decision_interaction") as decision_log,
+        ):
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30
+            ).run()
+            app.text_input(key="rag_customer_id").set_value("C0002")
+            app.text_input(key="rag_account_id").set_value("A00003")
+            app.text_area(key="rag_question").set_value("G08")
+            app.button(key="ask_rag_question").click().run()
+            self.assertFalse(app.exception)
+            self.assertIn("G08 answer.", [element.value for element in app.markdown])
+            self.assertIn("Customer Two", "\n".join(element.proto.body for element in app.html))
+            self.assertEqual(app.text_input(key="rag_customer_id").value, "C0002")
+            self.assertEqual(app.text_input(key="rag_account_id").value, "A00003")
+            self.assertEqual(app.text_area(key="rag_question").value, "G08")
+
+            app.text_input(key="rag_customer_id").set_value("")
+            app.text_input(key="rag_account_id").set_value("")
+            app.text_area(key="rag_question").set_value("G09")
+            app.button(key="ask_rag_question").click().run()
+            self.assertFalse(app.exception)
+            html = "\n".join(element.proto.body for element in app.html)
+            self.assertIn("G09 answer.", [element.value for element in app.markdown])
+            self.assertIn("New Reference", html)
+            self.assertIn("New Reason", html)
+            self.assertIn("New next step.", html)
+            self.assertNotIn("Old Reference", html)
+            self.assertNotIn("Old Reason", html)
+            self.assertNotIn("Customer Two", html)
+            self.assertIn("No Customer Information Provided", [element.value for element in app.markdown])
+            self.assertEqual(app.text_area(key="rag_question").value, "G09")
+
+            app.text_area(key="rag_question").set_value("No evidence")
+            app.button(key="ask_rag_question").click().run()
+            self.assertFalse(app.exception)
+            fallback = "The available approved sources do not provide enough evidence for a reliable answer."
+            self.assertEqual([element.value for element in app.markdown].count(fallback), 1)
+            self.assertIn("No supporting approved source was identified.", [element.value for element in app.markdown])
+            html = "\n".join(element.proto.body for element in app.html)
+            self.assertNotIn("New Reference", html)
+            self.assertNotIn("Customer Two", html)
+            self.assertIn(">No Evidence</span>", html)
+            self.assertIn(">Insufficient Approved Evidence</span>", html)
+            self.assertNotIn("New streamed text.", [element.value for element in app.markdown])
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual([element.value for element in app.markdown].count(fallback), 1)
+            app.text_area(key="rag_question").set_value(" ")
+            app.button(key="ask_rag_question").click().run()
+            self.assertFalse(app.exception)
+            self.assertIn("Enter a question to ask.", [element.value for element in app.warning])
+            self.assertNotIn(fallback, [element.value for element in app.markdown])
+            self.assertIsNone(app.session_state["rag_current_result"])
+            self.assertEqual(answer.call_count, 3)
+            self.assertEqual(rag_log.call_count, 3)
+            self.assertEqual(decision_log.call_count, 3)
+        self.assertEqual(observed_states, [(None, True)] * 3)
+
+    def test_ui_stores_final_no_evidence_after_streaming(self):
+        manual = {
+            "chunk_id": "manual", "document_name": "01_Customer_Support_Operating_Manual.docx",
+            "chunk_number": 9, "status": "CURRENT", "similarity_score": 0.8,
+            "chunk_text": "NO_EVIDENCE No approved source supports the answer State limitation and offer escalation.",
+        }
+        unrelated = {
+            "chunk_id": "unrelated", "document_name": "Unrelated_Refund.pdf",
+            "chunk_number": 1, "status": "CURRENT", "similarity_score": 0.8,
+            "chunk_text": "Refund policy details.",
+        }
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        with (
+            patch.object(rag_service, "search_documents", side_effect=[[unrelated], [unrelated, manual]]),
+            patch.object(rag_service, "generate_response_stream", side_effect=[
+                iter(["Supported answer."]),
+                iter(["NO_", "EVIDENCE", "\nDo not guess."]),
+            ]),
+            patch.object(rag_service, "log_generation_diagnostics"),
+            patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+            patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+            patch("logs.logger.log_customer_rag_interaction"),
+            patch("logs.logger.log_decision_interaction"),
+        ):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+            app.text_area(key="rag_question").set_value("Explain the policy.")
+            app.button(key="ask_rag_question").click().run()
+            self.assertIn("Supported answer.", [element.value for element in app.markdown])
+            app.text_area(key="rag_question").set_value(
+                "The assistant cannot find an approved policy supporting the answer. Should it still provide its best guess?"
+            )
+            app.button(key="ask_rag_question").click().run()
+
+        self.assertFalse(app.exception)
+        result = app.session_state["rag_current_result"]
+        self.assertEqual((result.decision, result.reason_code), ("NO_EVIDENCE", "MODEL_NO_EVIDENCE"))
+        self.assertFalse(app.session_state["rag_is_processing"])
+        answers = [element.value for element in app.markdown]
+        self.assertEqual(answers.count(result.answer), 1)
+        self.assertNotIn("NO_EVIDENCE", result.answer)
+        self.assertNotIn("Supported answer.", answers)
+        self.assertNotIn("Retrieving evidence and generating an answer", "\n".join(answers))
+        html = "\n".join(element.proto.body for element in app.html)
+        reference_labels = [button.proto.label for button in app.get("download_button")]
+        self.assertIn("📄 Customer Support Operating Manual", reference_labels)
+        self.assertNotIn("Unrelated Refund", html)
+        self.assertIn(">No Evidence</span>", html)
+        self.assertIn(">Insufficient Approved Evidence</span>", html)
+
+    def test_ui_clears_previous_result_when_next_request_fails(self):
+        previous = DecisionResult(
+            decision="RESPOND", reason_code="OLD_REASON", answer="Old answer.",
+            sources=[{"document_name": "Old_Reference.pdf"}], next_step="Old next step.",
+        )
+        empty_inventory = pd.DataFrame(columns=["document_name"])
+        with (
+            patch.object(rag_service, "answer_question", side_effect=[previous, ValueError("Request failed")]),
+            patch("ingestion.document_manager.get_document_inventory", return_value=empty_inventory),
+            patch("ingestion.chunker.get_saved_chunks", return_value=empty_inventory),
+            patch("logs.logger.log_customer_rag_interaction"),
+            patch("logs.logger.log_decision_interaction"),
+        ):
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30
+            ).run()
+            app.text_area(key="rag_question").set_value("First")
+            app.button(key="ask_rag_question").click().run()
+            app.text_area(key="rag_question").set_value("Second")
+            app.button(key="ask_rag_question").click().run()
+        self.assertFalse(app.exception)
+        self.assertIn("Request failed", app.error[0].value)
+        self.assertNotIn("Old answer.", [element.value for element in app.markdown])
+        self.assertNotIn("Old Reference", "\n".join(element.proto.body for element in app.html))
+        self.assertIsNone(app.session_state["rag_current_result"])
+        self.assertFalse(app.session_state["rag_is_processing"])
 
 
 if __name__ == "__main__":

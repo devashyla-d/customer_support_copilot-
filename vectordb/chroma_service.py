@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 def _historical_query(question: str) -> bool:
 	return bool(re.search(
 		r"\b(?:old|previous|prior|archived|historical|former|superseded)\s+"
-		r"(?:\w+[\s-]+){0,4}(?:policy|policies|version|rules?|terms?)\b",
+		r"(?:\w+[\s-]+){0,4}(?:policy|policies|version|rules?|terms?|refund\s+window)\b",
 		question, re.IGNORECASE,
 	))
 

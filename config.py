@@ -7,3 +7,4 @@ RAG_TOP_K = 5
 RAG_MIN_SIMILARITY_SCORE = 0.35
 ##controls how many previous customer tickets are considered for context
 CUSTOMER_TICKET_CONTEXT_LIMIT = 5
+ENFORCE_CUSTOMER_AUTHORIZATION = False

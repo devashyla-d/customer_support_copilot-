@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from decision_engine.decision_service import EMAIL_ADDRESS_PATTERN
+
 
 LOG_FILE = Path(__file__).resolve().parent / "run_log.csv"
 CSV_COLUMNS = ["timestamp", "question", "response", "model"]
@@ -26,6 +28,7 @@ CUSTOMER_RAG_CSV_COLUMNS = [
     "response",
 ]
 DECISION_LOG_FILE = Path(__file__).resolve().parent / "decision_run_log.csv"
+LLM_DIAGNOSTICS_FILE = Path(__file__).resolve().parent / "llm_diagnostics.jsonl"
 DECISION_CSV_COLUMNS = [
     "timestamp",
     "decision",
@@ -36,6 +39,29 @@ DECISION_CSV_COLUMNS = [
     "response",
     "next_step",
 ]
+
+
+def log_generation_diagnostics(
+    model: str,
+    sources: list[dict],
+    metrics: dict,
+    prompt: str | None,
+    raw_response: str | None,
+) -> None:
+    record = {
+        "timestamp": datetime.now().astimezone().isoformat(),
+        "model": model,
+        "selected_passage_ids": [source.get("chunk_id") for source in sources],
+        "selected_source_names": [source.get("document_name") for source in sources],
+        "prompt_token_count": metrics.get("prompt_eval_count"),
+        "completion_token_count": metrics.get("eval_count"),
+        "text_capture": "full" if prompt is not None else "metadata_only",
+        "prompt": prompt,
+        "raw_response": raw_response,
+    }
+    LLM_DIAGNOSTICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with LLM_DIAGNOSTICS_FILE.open("a", encoding="utf-8") as output:
+        output.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def log_interaction(question: str, response: str, model: str) -> None:
@@ -100,7 +126,7 @@ def log_customer_rag_interaction(
                 "retrieved_chunk_numbers": "; ".join(
                     str(source["chunk_number"]) for source in sources
                 ),
-                "question": question,
+                "question": EMAIL_ADDRESS_PATTERN.sub("[email omitted]", question),
                 "response": response,
             }
         ],
@@ -144,7 +170,7 @@ def log_decision_interaction(
                 "timestamp": datetime.now().astimezone().isoformat(),
                 "decision": decision,
                 "reason_code": reason_code,
-                "question": question,
+                "question": EMAIL_ADDRESS_PATTERN.sub("[email omitted]", question),
                 "customer_id": customer_id or "",
                 "retrieved_sources": json.dumps(source_references),
                 "response": response,

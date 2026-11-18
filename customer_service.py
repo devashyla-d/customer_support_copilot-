@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+import config
 from config import CUSTOMER_TICKET_CONTEXT_LIMIT
 
 
@@ -115,6 +116,16 @@ LIMIT ?
 """
 
 
+def customer_access_authorized(customer_ids: frozenset[str], account_ids: frozenset[str]) -> bool:
+    """Integrate trusted viewer role, support purpose, customer/account scope,
+    and PII field permissions here.
+
+    An absent account selection loads all accounts for the customer and must be
+    authorized accordingly. No viewer authorization provider is configured yet.
+    """
+    return not config.ENFORCE_CUSTOMER_AUTHORIZATION
+
+
 def get_customer_context(
     customer_id: str, account_id: str | None = None
 ) -> CustomerContext | None:
@@ -126,6 +137,11 @@ def get_customer_context(
     ):
         raise ValueError("account_id must be a non-empty string or None.")
     account_id = account_id.strip() if account_id is not None else None
+    if not customer_access_authorized(
+        frozenset({customer_id.strip().upper()}),
+        frozenset({account_id.upper()} if account_id else ()),
+    ):
+        raise PermissionError("Viewer authorization is required to access customer context.")
     if not DATABASE_PATH.is_file():
         raise FileNotFoundError(
             f"Customer database not found at {DATABASE_PATH}. "

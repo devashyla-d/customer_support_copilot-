@@ -18,6 +18,12 @@ _ACCORDING_TO_DOCUMENT = re.compile(
     r"\b(?:according to|as stated in|as described in|per)\s+(?:the\s+)?(?:document|source)\s*[,:]?\s*",
     re.IGNORECASE,
 )
+_INTERNAL_REFERENCE_LABEL = re.compile(
+    r"\b(?:(?:(?:according\s+to|as\s+stated\s+in|as\s+per|per|in)\s+)?"
+    r"(?:reference\s+material|retrieved\s+passage)(?:\s*[:#]?\s*\d+)?|"
+    r"chunk\s+(?:number|id)(?:\s*[:#]?\s*[\w:-]*\d[\w:-]*)?)\b[,:]?\s*",
+    re.IGNORECASE,
+)
 _BACKEND_TERMS = re.compile(
     r"\b(?:chunks?|embeddings?|vector(?:s| search| retrieval)?|similarity scores?|"
     r"retrieval scores?|retrieved context|chroma\s?db|sqlite)\b",
@@ -41,7 +47,12 @@ def scrub_internal_identifiers(text: str) -> str:
     return re.sub(_INTERNAL_DOCUMENT_ID, "", text)
 
 
+def strip_internal_reference_labels(text: str) -> str:
+    return _INTERNAL_REFERENCE_LABEL.sub("", text)
+
+
 def sanitize_answer(answer: str) -> str:
+    answer = strip_internal_reference_labels(answer)
     answer = _CHUNK_REFERENCE.sub("", answer)
     answer = scrub_internal_identifiers(answer)
     answer = _ACCORDING_TO_DOCUMENT.sub("", answer)
@@ -84,10 +95,9 @@ def format_source_links(sources: list[dict]) -> list[tuple[str, str | None]]:
     links = []
     for source in sources:
         if source.get("source_type") == "customer_context":
-            link = ("Customer Account Records", None)
-        else:
-            file_name = Path(str(source.get("document_name", ""))).name
-            link = (display_document_name(file_name), file_name or None)
+            continue
+        file_name = Path(str(source.get("document_name", ""))).name
+        link = (display_document_name(file_name), file_name or None)
         if link[0] and link not in links:
             links.append(link)
     return links

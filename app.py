@@ -7,6 +7,7 @@ import streamlit as st
 import requests
 import pandas as pd
 
+import config
 from config import MODEL_NAME, RAG_TOP_K
 from embeddings.embedding_service import (
     generate_embeddings_for_document,
@@ -227,6 +228,17 @@ tabs = dict(zip(tab_names, st.tabs(tab_names)))
 debug_result = None
 
 with tabs["Copilot"]:
+    st.session_state.setdefault("rag_current_result", None)
+    st.session_state.setdefault("rag_is_processing", False)
+    st.session_state.setdefault("rag_result_customer_id", "")
+    if (
+        not config.ENFORCE_CUSTOMER_AUTHORIZATION
+        and st.session_state["rag_current_result"] is not None
+        and st.session_state["rag_current_result"].reason_code == "CUSTOMER_ACCESS_AUTHORIZATION_REQUIRED"
+    ):
+        st.session_state["rag_current_result"] = None
+        st.session_state["rag_result_customer_id"] = ""
+
     customer_column, account_column = st.columns(2)
     with customer_column:
         customer_id = st.text_input(
@@ -249,29 +261,33 @@ with tabs["Copilot"]:
         )
         ask_clicked = st.button("Ask ➜", key="ask_rag_question")
 
+    response_placeholder = st.empty()
     if ask_clicked:
+        st.session_state["rag_current_result"] = None
+        st.session_state["rag_result_customer_id"] = ""
+        response_placeholder.empty()
         if not rag_question.strip():
             st.warning("Enter a question to ask.")
         else:
-            answer_card_placeholder = st.empty()
+            st.session_state["rag_is_processing"] = True
             try:
-                with answer_card_placeholder.container(key="answer_card"):
-                    st.subheader("Answer")
-                    answer_placeholder = st.empty()
+                loading_text = "### Answer\n\nRetrieving evidence and generating an answer..."
+                response_placeholder.markdown(loading_text)
                 answer_chunks = []
 
                 def display_answer_chunk(chunk: str) -> None:
                     answer_chunks.append(chunk)
-                    answer_placeholder.markdown(sanitize_answer("".join(answer_chunks)))
-
-                with st.spinner("Retrieving evidence and generating an answer..."):
-                    result = answer_question(
-                        rag_question,
-                        customer_id=customer_id.strip() or None,
-                        account_id=account_id.strip() or None,
-                        top_k=RAG_TOP_K,
-                        on_chunk=display_answer_chunk,
+                    response_placeholder.markdown(
+                        f"{loading_text}\n\n{sanitize_answer(''.join(answer_chunks))}"
                     )
+
+                result = answer_question(
+                    rag_question,
+                    customer_id=customer_id.strip() or None,
+                    account_id=account_id.strip() or None,
+                    top_k=RAG_TOP_K,
+                    on_chunk=display_answer_chunk,
+                )
 
                 log_customer_rag_interaction(
                     customer_id.strip(),
@@ -290,119 +306,142 @@ with tabs["Copilot"]:
                     result.next_step,
                 )
 
-                answer_placeholder.markdown(result.answer)
-                decision_styles = {
-                    "RESPOND": ("Response", "#eff6ff", "#1d4ed8"),
-                    "CLARIFY": ("Clarification Required", "#fefce8", "#ca8a04"),
-                    "HUMAN_REVIEW": ("Human Review Required", "#fff7ed", "#c2410c"),
-                    "ESCALATE": ("Escalation Required", "#fef2f2", "#dc2626"),
-                    "NO_EVIDENCE": ("No Evidence", "#f3f4f6", "#4b5563"),
-                }
-                decision_label, decision_background, decision_color = decision_styles[result.decision]
-                reason_label = result.reason_code.replace("_", " ").title()
-                available_accounts = ""
-                if (
-                    result.decision == "CLARIFY"
-                    and result.reason_code == "MULTIPLE_ACCOUNTS_FOUND"
-                    and result.customer_context is not None
-                    and len(result.customer_context.accounts) > 1
-                ):
-                    account_ids = ", ".join(
-                        account.account_id for account in result.customer_context.accounts
-                    )
-                    available_accounts = (
-                        f'<span class="decision-accounts">Available Accounts: {escape(account_ids)}</span>'
-                    )
-                st.html(
-                    f'<div class="decision-strip" style="background:{decision_background};color:{decision_color}">'
-                    f'<div class="decision-primary"><span class="decision-label">Decision</span><span class="decision-value">{escape(decision_label)}</span></div>'
-                    f'<div><span class="decision-label">Reason</span><span class="decision-value">{escape(reason_label)}</span></div>'
-                    f'<div><span class="decision-label">Next Step</span><span class="decision-value">{escape(result.next_step)}</span>{available_accounts}</div>'
-                    "</div>"
-                )
-
-                with st.container(key="references"):
-                    st.subheader("📚 References")
-                    source_links = format_source_links(result.sources)
-                    if source_links:
-                        for source_index, (source_name, source_file) in enumerate(source_links):
-                            extension = Path(source_file).suffix if source_file else ""
-                            if extension and source_name.lower().endswith(extension.lower()):
-                                source_name = source_name[:-len(extension)]
-                            source_path = DOCUMENTS_DIR / source_file if source_file else None
-                            if source_path is not None and source_path.is_file():
-                                st.download_button(
-                                    f"📄 {source_name}",
-                                    data=source_path.read_bytes(),
-                                    file_name=source_file,
-                                    key=f"source_link_{source_index}",
-                                    type="tertiary",
-                                )
-                            else:
-                                st.html(f'<div class="reference-item">📄 {escape(source_name)}</div>')
-                    else:
-                        st.write("No supporting sources were found.")
-
-                with st.container(key="customer_context"):
-                    st.subheader("👤 Customer Snapshot")
-                context = result.customer_context
-                if not customer_id.strip():
-                    st.write("No Customer Information Provided")
-                elif context is None:
-                    st.write("No Customer Snapshot Available")
-                    if result.reason_code == "MULTIPLE_ACCOUNT_IDS":
-                        st.info("Provide a single account identifier to view account context.")
-                    elif result.decision == "ESCALATE":
-                        st.info("Account context was not selected for this escalation.")
-                    else:
-                        st.info("No customer was found for this ID.")
-                else:
-                    accounts = context.accounts or [None]
-                    account_rows = [
-                        {
-                            "Customer": context.customer_name or "Not available",
-                            "Segment": context.customer_segment or "Not available",
-                            "Account": account.account_id if account else "Not available",
-                            "Status": (account.account_status or "Not available") if account else "Not available",
-                            "Product": (account.product_name or "Not available") if account else "Not available",
-                            "Plan Tier": (account.plan_tier or "Not available") if account else "Not available",
-                            "Refund Policy": (account.refund_policy_type or "Not available") if account else "Not available",
-                            "SLA": (account.support_sla or "Not available") if account else "Not available",
-                        }
-                        for account in accounts
-                    ]
-                    columns = list(account_rows[0])
-                    headings = "".join(f"<th scope=\"col\">{escape(column)}</th>" for column in columns)
-                    rows = []
-                    for row in account_rows:
-                        cells = []
-                        for column in columns:
-                            value = str(row[column]).strip()
-                            if column == "Status":
-                                status = value.casefold()
-                                if status in {"active", "suspended", "pending"}:
-                                    cells.append(
-                                        f'<td><span class="status-badge status-{status}">{escape(value)}</span></td>'
-                                    )
-                                    continue
-                            elif column == "Refund Policy" and value.casefold() == "contract-specific":
-                                value = "Contract-Specific"
-                            elif column == "SLA":
-                                value = re.sub(r"\s*/\s*", " / ", value)
-                            cells.append(f"<td>{escape(value)}</td>")
-                        rows.append(f"<tr>{''.join(cells)}</tr>")
-                    st.html(
-                        '<div class="context-table-wrapper"><table class="context-table">'
-                        f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody>'
-                        "</table></div>"
-                    )
-                debug_result = result
+                st.session_state["rag_current_result"] = result
+                st.session_state["rag_result_customer_id"] = customer_id.strip()
             except requests.RequestException:
-                answer_card_placeholder.empty()
+                response_placeholder.empty()
                 st.error("Unable to reach Ollama")
             except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                answer_card_placeholder.empty()
+                response_placeholder.empty()
                 st.error(f"Could not answer from retrieved documents: {error}")
+            finally:
+                st.session_state["rag_is_processing"] = False
+
+    if not st.session_state["rag_is_processing"] and st.session_state["rag_current_result"] is not None:
+        result = st.session_state["rag_current_result"]
+        response_placeholder.empty()
+        with response_placeholder.container():
+            with st.container(key="answer_card"):
+                st.subheader("Answer")
+                st.markdown(result.answer)
+
+            decision_styles = {
+                "RESPOND": ("RESPOND", "#eff6ff", "#1d4ed8"),
+                "CLARIFY": ("CLARIFY", "#fefce8", "#ca8a04"),
+                "HUMAN_REVIEW": ("HUMAN_APPROVAL", "#fff7ed", "#c2410c"),
+                "ESCALATE": ("ESCALATE", "#fef2f2", "#dc2626"),
+                "NO_EVIDENCE": ("No Evidence", "#f3f4f6", "#4b5563"),
+            }
+            decision_label, decision_background, decision_color = decision_styles[result.decision]
+            reason_label = (
+                "Insufficient Approved Evidence"
+                if result.decision == "NO_EVIDENCE"
+                else result.reason_code.replace("_", " ").title()
+            )
+            available_accounts = ""
+            if (
+                result.decision == "CLARIFY"
+                and result.reason_code == "MULTIPLE_ACCOUNTS_FOUND"
+                and result.customer_context is not None
+                and len(result.customer_context.accounts) > 1
+            ):
+                account_ids = ", ".join(
+                    account.account_id for account in result.customer_context.accounts
+                )
+                available_accounts = (
+                    f'<span class="decision-accounts">Available Accounts: {escape(account_ids)}</span>'
+                )
+            st.html(
+                f'<div class="decision-strip" style="background:{decision_background};color:{decision_color}">'
+                f'<div class="decision-primary"><span class="decision-label">Decision</span><span class="decision-value">{escape(decision_label)}</span></div>'
+                f'<div><span class="decision-label">Reason</span><span class="decision-value">{escape(reason_label)}</span></div>'
+                f'<div><span class="decision-label">Next Step</span><span class="decision-value">{escape(result.next_step)}</span>{available_accounts}</div>'
+                "</div>"
+            )
+
+            with st.container(key="references"):
+                st.subheader("📚 References")
+                source_links = format_source_links(result.sources)
+                if source_links:
+                    for source_index, (source_name, source_file) in enumerate(source_links):
+                        extension = Path(source_file).suffix if source_file else ""
+                        if extension and source_name.lower().endswith(extension.lower()):
+                            source_name = source_name[:-len(extension)]
+                        source_path = DOCUMENTS_DIR / source_file if source_file else None
+                        if source_path is not None and source_path.is_file():
+                            st.download_button(
+                                f"📄 {source_name}",
+                                data=source_path.read_bytes(),
+                                file_name=source_file,
+                                key=f"source_link_{source_index}",
+                                type="tertiary",
+                            )
+                        else:
+                            st.html(f'<div class="reference-item">📄 {escape(source_name)}</div>')
+                else:
+                    st.write(
+                        "No supporting approved source was identified."
+                        if result.decision == "NO_EVIDENCE"
+                        else "No supporting sources were found."
+                    )
+
+            with st.container(key="customer_context"):
+                st.subheader("👤 Customer Snapshot")
+            context = result.customer_context
+            if result.reason_code == "CUSTOMER_ACCESS_AUTHORIZATION_REQUIRED":
+                st.write("No Customer Snapshot Available")
+                st.info("Customer access authorization is required.")
+            elif not st.session_state["rag_result_customer_id"]:
+                st.write("No Customer Information Provided")
+            elif context is None:
+                st.write("No Customer Snapshot Available")
+                if result.reason_code == "MULTIPLE_ACCOUNT_IDS":
+                    st.info("Provide a single account identifier to view account context.")
+                elif result.decision == "ESCALATE":
+                    st.info("Account context was not selected for this escalation.")
+                else:
+                    st.info("No customer was found for this ID.")
+            else:
+                accounts = context.accounts or [None]
+                account_rows = [
+                    {
+                        "Customer": context.customer_name or "Not available",
+                        "Segment": context.customer_segment or "Not available",
+                        "Account": account.account_id if account else "Not available",
+                        "Status": (account.account_status or "Not available") if account else "Not available",
+                        "Product": (account.product_name or "Not available") if account else "Not available",
+                        "Plan Tier": (account.plan_tier or "Not available") if account else "Not available",
+                        "Refund Policy": (account.refund_policy_type or "Not available") if account else "Not available",
+                        "SLA": (account.support_sla or "Not available") if account else "Not available",
+                    }
+                    for account in accounts
+                ]
+                columns = list(account_rows[0])
+                headings = "".join(f"<th scope=\"col\">{escape(column)}</th>" for column in columns)
+                rows = []
+                for row in account_rows:
+                    cells = []
+                    for column in columns:
+                        value = str(row[column]).strip()
+                        if column == "Status":
+                            status = value.casefold()
+                            if status in {"active", "suspended", "pending"}:
+                                cells.append(
+                                    f'<td><span class="status-badge status-{status}">{escape(value)}</span></td>'
+                                )
+                                continue
+                        elif column == "Refund Policy" and value.casefold() == "contract-specific":
+                            value = "Contract-Specific"
+                        elif column == "SLA":
+                            value = re.sub(r"\s*/\s*", " / ", value)
+                        cells.append(f"<td>{escape(value)}</td>")
+                    rows.append(f"<tr>{''.join(cells)}</tr>")
+                st.html(
+                    '<div class="context-table-wrapper"><table class="context-table">'
+                    f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody>'
+                    "</table></div>"
+                )
+        debug_result = result
 
 if show_admin:
     with tabs["Knowledge Management"]:
