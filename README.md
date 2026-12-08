@@ -12,11 +12,12 @@ Target flow: User -> Streamlit UI -> Ollama -> Phi3 Mini -> Response.
 
 Install dependencies with `pip install -r requirements.txt`, then start the app with `streamlit run app.py`.
 
-The Demo Role selector defaults to Support User, which shows only Copilot.
+The Role selector defaults to Support User, which shows only Copilot.
 Admin also shows Knowledge Management (document uploads), Developer Tools,
 and per-request TokenOps metrics below the Customer Snapshot. Switching roles
 clears the previous response and its metrics. The metrics table displays latency
 in seconds; unavailable token counts remain marked as unavailable.
+Use New Question to clear the inputs and displayed result without changing roles.
 
 This selector simulates roles for a demo; it is not authentication or customer
 authorization, and it does not change existing PII controls. Use approved test
@@ -34,6 +35,69 @@ These settings control visibility only; they are not authentication or access
 control. Restart the app after changing them.
 
 The Ollama client expects Ollama to be available at `http://localhost:11434` with the `phi3:mini` model installed.
+Set `OLLAMA_BASE_URL` before startup to use a different Ollama server.
+
+## Docker demo
+
+The Compose setup uses one application container and the existing host Ollama.
+Use approved synthetic data only. The role selector is not authentication.
+
+Before copying data, stop any application or process writing to the original
+SQLite database, Chroma index, documents, registries, or logs. Back them up,
+then create a separate working copy; do not overwrite an existing `docker-data`
+directory. For example, from the project directory in PowerShell:
+
+```powershell
+$backup = "C:\AI\copilot-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory -Path $backup -ErrorAction Stop
+Copy-Item data, database, logs -Destination $backup -Recurse -ErrorAction Stop
+New-Item -ItemType Directory -Path docker-data -ErrorAction Stop
+Copy-Item "$backup\data", "$backup\database", "$backup\logs" -Destination docker-data -Recurse -ErrorAction Stop
+```
+
+`docker-data` is ignored by Git. It contains the container's independent,
+persistent data and logs; it is not synchronized with the original. Back it up
+separately before replacing it. The model cache is a persistent Docker volume.
+
+```powershell
+docker compose build
+docker compose up -d
+docker compose logs -f app
+docker compose stop
+```
+
+Open `http://localhost:8502`. The app uses
+`http://host.docker.internal:11434` for host Ollama. Verify connectivity from
+the container before changing any host binding or firewall settings. Ollama
+must have `phi3:mini` available. Exposing Ollama beyond localhost has security
+implications; restrict any necessary host access.
+
+The embedding model `sentence-transformers/all-MiniLM-L6-v2` and reranker
+`cross-encoder/ms-marco-MiniLM-L-6-v2` must be available in the container's
+model cache. Compose enables Hugging Face offline mode, so neither model is
+downloaded automatically. The reranker also requires local files outside
+Docker. For an existing
+Windows Hugging Face cache, copy each model directory to the running container
+and then verify both models load locally:
+
+```powershell
+docker compose exec app mkdir -p /model-cache/hub
+docker compose cp -L "$env:USERPROFILE\.cache\huggingface\hub\models--sentence-transformers--all-MiniLM-L6-v2" app:/model-cache/hub/
+docker compose cp -L "$env:USERPROFILE\.cache\huggingface\hub\models--cross-encoder--ms-marco-MiniLM-L-6-v2" app:/model-cache/hub/
+docker compose exec app python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer('all-MiniLM-L6-v2', local_files_only=True); CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2', local_files_only=True); print('Both models loaded')"
+```
+
+Alternatively, provision these models into the volume from a trusted source.
+On networks that use a custom trusted CA, the image build supports an optional
+BuildKit secret without embedding the CA in the image:
+
+```powershell
+docker build --secret "id=custom_ca,src=C:\path\to\trusted-ca.pem" -t customer_support_copilot-app .
+docker compose up -d
+```
+
+Never disable TLS verification. The container keeps the application's security
+settings; bind mounts and logs still require appropriate local access controls.
 
 Customer access is restricted to explicit synthetic demo grants in
 `customer_service.py`. Both Support User and Admin may access C0001/A00001
@@ -61,6 +125,18 @@ documents are preferred over active uploads; archived documents are excluded
 unless the question explicitly requests historical policy. The document
 registry takes precedence over upload status, and future-effective documents
 are excluded.
+The historical-query exception retains superseded evidence for questions such
+as G06, alongside current policy; archived policy must not support current
+operational decisions. This exception requires mentor acceptance because the
+SOW states an unqualified archived-document exclusion.
+
+Supplied synthetic documents are shared demo knowledge for both roles.
+Granular document classification and document-level access controls are not
+implemented; role selection is not authentication. Use only approved demo
+documents. Customer/account authorization and PII controls remain separate.
+The Customer Snapshot identifies fields used by supported deterministic
+decisions and fields supplied to the model; it does not claim to trace which
+supplied fields the model actually relied on.
 
 When approved evidence is insufficient, the Copilot displays a no-evidence
 explanation rather than a model control token. The internal decision and reason

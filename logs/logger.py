@@ -1,18 +1,17 @@
 import json
 import re
 from datetime import datetime
-from pathlib import Path
 
 import pandas as pd
 
 from decision_engine.decision_service import EMAIL_ADDRESS_PATTERN, requires_pii_access_review
-from logs.token_metrics import log_decision_link
+from logs.token_metrics import LOG_DIRECTORY, log_decision_link
 from pre_router.safety_guard import SECRET_CODE_PATTERN
 
 
-LOG_FILE = Path(__file__).resolve().parent / "run_log.csv"
+LOG_FILE = LOG_DIRECTORY / "run_log.csv"
 CSV_COLUMNS = ["timestamp", "question", "response", "model"]
-RAG_LOG_FILE = Path(__file__).resolve().parent / "rag_run_log.csv"
+RAG_LOG_FILE = LOG_DIRECTORY / "rag_run_log.csv"
 RAG_CSV_COLUMNS = [
     "timestamp",
     "question",
@@ -20,7 +19,7 @@ RAG_CSV_COLUMNS = [
     "retrieved_chunk_numbers",
     "response",
 ]
-CUSTOMER_RAG_LOG_FILE = Path(__file__).resolve().parent / "customer_context_rag_run_log.csv"
+CUSTOMER_RAG_LOG_FILE = LOG_DIRECTORY / "customer_context_rag_run_log.csv"
 CUSTOMER_RAG_CSV_COLUMNS = [
     "timestamp",
     "customer_id",
@@ -30,9 +29,9 @@ CUSTOMER_RAG_CSV_COLUMNS = [
     "question",
     "response",
 ]
-DECISION_LOG_FILE = Path(__file__).resolve().parent / "decision_run_log.csv"
-LLM_DIAGNOSTICS_FILE = Path(__file__).resolve().parent / "llm_diagnostics.jsonl"
-PRE_ROUTER_METRICS_FILE = Path(__file__).resolve().parent / "pre_router_metrics.jsonl"
+DECISION_LOG_FILE = LOG_DIRECTORY / "decision_run_log.csv"
+LLM_DIAGNOSTICS_FILE = LOG_DIRECTORY / "llm_diagnostics.jsonl"
+PRE_ROUTER_METRICS_FILE = LOG_DIRECTORY / "pre_router_metrics.jsonl"
 DECISION_CSV_COLUMNS = [
     "timestamp",
     "decision",

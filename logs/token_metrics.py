@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -16,7 +17,12 @@ import config
 from decision_engine.decision_service import DecisionResult
 
 
-TOKEN_METRICS_FILE = Path(__file__).resolve().parent / "token_metrics.jsonl"
+LOG_DIRECTORY = (
+    Path(os.environ["COPILOT_LOG_DIR"])
+    if "COPILOT_LOG_DIR" in os.environ
+    else Path(__file__).resolve().parent
+)
+TOKEN_METRICS_FILE = LOG_DIRECTORY / "token_metrics.jsonl"
 OLLAMA_METRIC_FIELDS = (
     "prompt_eval_count", "eval_count", "total_duration",
     "prompt_eval_duration", "eval_duration", "load_duration",

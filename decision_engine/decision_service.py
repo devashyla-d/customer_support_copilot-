@@ -466,6 +466,39 @@ def _structured_sources(
     ]
 
 
+def has_supporting_evidence(
+    knowledge_sources: list[dict],
+    structured_sources: list[dict],
+    customer_context: CustomerContext | None,
+) -> bool:
+    if any(
+        str(source.get("document_name") or "").strip()
+        and str(source.get("chunk_text") or "").strip()
+        for source in knowledge_sources
+    ):
+        return True
+    if customer_context is None or not structured_sources:
+        return False
+    records = [
+        (customer_context, ("customer_segment", "region")),
+        *((account, (
+            "account_status", "product_sku", "product_name", "plan_tier",
+            "refund_policy_type", "support_sla", "admin_support_flag",
+            "support_region", "licensed_seats", "auto_renew_flag", "monthly_price",
+            "currency_code", "renewal_date",
+        )) for account in customer_context.accounts),
+        *((ticket, (
+            "intent_category", "severity", "ticket_status", "opened_at",
+            "title", "resolution_summary", "sentiment",
+        )) for ticket in customer_context.tickets),
+    ]
+    return any(
+        value is not None and str(value).strip()
+        for record, names in records
+        for value in (getattr(record, name, None) for name in names)
+    )
+
+
 def _result(
     decision: DecisionName,
     reason_code: str,
@@ -475,6 +508,17 @@ def _result(
     knowledge_sources: list[dict],
     structured_sources: list[dict],
 ) -> DecisionResult:
+    if decision == "RESPOND" and not has_supporting_evidence(
+        knowledge_sources, structured_sources, customer_context
+    ):
+        return DecisionResult(
+            decision="NO_EVIDENCE",
+            reason_code="NO_SUPPORTING_EVIDENCE",
+            answer="NO_EVIDENCE",
+            sources=[],
+            next_step="Try rephrasing the question or add approved supporting documentation.",
+            customer_context=customer_context,
+        )
     return DecisionResult(
         decision=decision,
         reason_code=reason_code,
@@ -484,6 +528,17 @@ def _result(
         customer_context=customer_context,
         knowledge_sources=knowledge_sources,
     )
+
+
+def _account_evidence_fields(
+    sources: list[dict], context: CustomerContext, fields: list[str]
+) -> list[dict]:
+    reference = f"Account {context.accounts[0].account_id}"
+    return [
+        {**source, "evidence_fields": fields}
+        if source.get("reference") == reference else source
+        for source in sources
+    ]
 
 
 def evaluate_request(
@@ -632,7 +687,8 @@ def evaluate_request(
             "The account has a contract-specific refund policy. Refund eligibility "
             "cannot be determined without reviewing its contract terms.",
             "Review contract-specific entitlement terms before making a refund determination.",
-            customer_context, normalized_knowledge_sources, structured_sources,
+            customer_context, normalized_knowledge_sources,
+            _account_evidence_fields(structured_sources, customer_context, ["Refund Policy"]),
         )
 
     if human_review_reason:
@@ -737,7 +793,10 @@ def evaluate_request(
                 "approval remains subject to policy checks and exception review; "
                 "a refund has not been approved.",
                 "Verify the cancellation date, exclusions, and required approvals.",
-                customer_context, normalized_knowledge_sources, structured_sources,
+                customer_context, normalized_knowledge_sources,
+                _account_evidence_fields(
+                    structured_sources, customer_context, ["Status", "Refund Policy"]
+                ),
             )
         return _result(
             "HUMAN_REVIEW", "ELIGIBILITY_REVIEW_REQUIRED",

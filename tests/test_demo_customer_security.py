@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -103,6 +104,10 @@ class DemoCustomerSecurityTests(unittest.TestCase):
         self.assertEqual((result.decision, result.reason_code), ("HUMAN_REVIEW", "CONTRACT_REVIEW_REQUIRED"))
         search.assert_called_once()
         self.assertEqual(result.knowledge_sources[0]["chunk_id"], "demo-1")
+        self.assertEqual(
+            [s["evidence_fields"] for s in result.sources if "evidence_fields" in s],
+            [["Refund Policy"]],
+        )
         self.assertIsNotNone(result.customer_context)
         self.assertIsNone(result.customer_context.customer_name)
         self.assertEqual([account.account_id for account in result.customer_context.accounts], ["A00001"])
@@ -127,6 +132,42 @@ class DemoCustomerSecurityTests(unittest.TestCase):
         search.assert_called_once()
         self.assertEqual((result.decision, result.reason_code), ("RESPOND", "EVIDENCE_SUPPORTED"))
         self.assertEqual(result.knowledge_sources[0]["chunk_id"], "demo-30-day")
+        self.assertEqual(
+            [s["evidence_fields"] for s in result.sources if "evidence_fields" in s],
+            [["Status", "Refund Policy"]],
+        )
+
+    def test_model_context_reference_lists_supplied_fields_without_pii(self):
+        source = {
+            "document_name": "demo-policy.txt", "chunk_id": "demo-product",
+            "chunk_number": 1, "chunk_text": "Product support follows the account SLA.",
+            "similarity_score": 0.9, "status": "CURRENT",
+        }
+        with (
+            patch.object(rag_service, "evaluate_pre_route",
+                         return_value=PreRouteDecision("RETRIEVE", "GENERAL_QUERY", True, 0.9)),
+            patch.object(rag_service, "log_pre_router_metrics"),
+            patch.object(rag_service, "search_documents", return_value=[source]),
+            patch.object(rag_service, "generate_response", return_value="The product has an SLA."),
+            patch.object(rag_service, "log_generation_diagnostics"),
+        ):
+            result = rag_service.answer_question(
+                "What product and SLA apply to this account?", "C0002",
+                account_id="A00003", demo_role="Support User",
+            )
+        self.assertEqual(result.decision, "RESPOND")
+        fields = next(s["model_context_fields"] for s in result.sources if "model_context_fields" in s)
+        self.assertIn("Product", fields)
+        self.assertIn("Support SLA", fields)
+        self.assertNotIn("Email", fields)
+
+    def test_context_field_names_are_not_inferred_from_record_values(self):
+        context = customer_service.get_customer_context("C0002", "A00003", demo_role="Support User")
+        account = replace(context.accounts[0], product_name="Product\nFake Field: value")
+        fields = []
+        rag_service._build_customer_context(replace(context, accounts=[account]), field_names=fields)
+        self.assertIn("Product", fields)
+        self.assertNotIn("Fake Field", fields)
 
     def test_ambiguous_clarification_does_not_retrieve(self):
         with (

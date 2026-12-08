@@ -1,11 +1,12 @@
 import json
+import os
 
 import requests
 
 from config import LLM_NUM_PREDICT, MODEL_NAME
 from logs.token_metrics import collect_ollama_metrics, track_llm_call
 
-OLLAMA_URL = "http://localhost:11434/api/generate"
+OLLAMA_URL = f"{os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')}/api/generate"
 STOP_SEQUENCES = ["User Question:", "Customer Question:"]
 
 

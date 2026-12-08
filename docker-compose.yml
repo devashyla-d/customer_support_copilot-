@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8502:8501"
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      COPILOT_LOG_DIR: /app/runtime-logs
+      HF_HOME: /model-cache
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - ./docker-data/data:/app/data
+      - ./docker-data/database:/app/database
+      - ./docker-data/logs:/app/runtime-logs
+      - model-cache:/model-cache
+
+volumes:
+  model-cache:

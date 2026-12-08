@@ -302,7 +302,10 @@ class RagDecisionRoutingTests(unittest.TestCase):
 
     def test_service_credit_question_does_not_use_incident_clarification(self):
         question = "What service credit applies after a verified SLA breach?"
-        with patch.object(rag_service, "search_documents", return_value=[make_source()]) as search, patch.object(
+        credit_source = {
+            **make_source(), "chunk_text": "Service credits require a verified SLA breach."
+        }
+        with patch.object(rag_service, "search_documents", return_value=[credit_source]) as search, patch.object(
             rag_service, "generate_response", return_value="Review the applicable service-credit policy."
         ), patch.object(rag_service, "log_generation_diagnostics"):
             result = rag_service.answer_question(question)
@@ -479,6 +482,22 @@ class RagDecisionRoutingTests(unittest.TestCase):
         self.assertIn("do not provide enough evidence", result.answer)
         self.assertNotIn("NO_EVIDENCE", result.answer)
         self.assertEqual(result.sources, [])
+
+    def test_no_selected_evidence_does_not_generate_or_stream(self):
+        streamed = []
+        with (
+            patch.object(rag_service, "search_documents", return_value=[make_source()]),
+            patch.object(rag_service, "_select_prompt_sources", return_value=[]),
+            patch.object(rag_service, "generate_response_stream",
+                         side_effect=AssertionError("Must not call Phi3")),
+        ):
+            result = rag_service.answer_question(
+                "What refund policies are available?", on_chunk=streamed.append
+            )
+        self.assertEqual((result.decision, result.reason_code),
+                         ("NO_EVIDENCE", "NO_SUPPORTING_EVIDENCE"))
+        self.assertEqual(result.sources, [])
+        self.assertEqual(streamed, [])
 
     def test_supported_stream_hides_split_control_tokens(self):
         streamed = []

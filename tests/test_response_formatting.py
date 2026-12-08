@@ -6,11 +6,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import config
+from docx import Document
 import llm.ollama_client as ollama_client
 import logs.logger as interaction_logger
 import rag.rag_service as rag_service
 from customer_service import CustomerContext
 from rag.response_formatting import (
+    citation_details,
     display_document_name,
     format_source_links,
     format_source_names,
@@ -86,6 +88,57 @@ class ResponseFormattingTests(unittest.TestCase):
             ),
         )
         self.assertEqual(len(format_source_links(sources)), 1)
+
+    def test_citation_details_use_verified_docx_sections_and_mark_archived(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.docx"
+            document = Document()
+            document.add_paragraph("1. Historical Policy")
+            document.add_paragraph("The old policy allowed 40 percent.")
+            document.save(path)
+            source = {
+                "document_name": path.name, "version": "2.7", "status": "ARCHIVED",
+                "chunk_text": "The old policy allowed 40 percent.",
+            }
+            details = citation_details([source], path.name, Path(directory))
+        self.assertIn("Version: 2.7", details)
+        self.assertIn("Section 1. Historical Policy", details)
+        self.assertIn("Status: Archived", details)
+        self.assertNotIn("superseded", details)
+
+    def test_citation_does_not_invent_a_location_for_unmatched_or_duplicate_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.docx"
+            document = Document()
+            document.add_paragraph("1. First")
+            document.add_paragraph("Repeated passage.")
+            document.add_paragraph("2. Second")
+            document.add_paragraph("Repeated passage.")
+            document.save(path)
+            for excerpt in ("Repeated passage.", "Absent passage."):
+                with self.subTest(excerpt=excerpt):
+                    details = citation_details(
+                        [{"document_name": path.name, "chunk_text": excerpt}],
+                        path.name, Path(directory),
+                    )
+                    self.assertIn("Page or section: Unavailable", details)
+
+    def test_citation_identifies_all_pdf_pages_spanned_by_verified_text(self):
+        pages = [MagicMock(), MagicMock()]
+        pages[0].extract_text.return_value = "First page evidence"
+        pages[1].extract_text.return_value = "Second page evidence"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.pdf"
+            path.touch()
+            source = {
+                "document_name": path.name, "version": "4.1", "status": "CURRENT",
+                "chunk_text": "evidence\nSecond page",
+            }
+            with patch("rag.response_formatting.PdfReader", return_value=MagicMock(pages=pages)):
+                details = citation_details([source], path.name, Path(directory))
+        self.assertIn("Version: 4.1", details)
+        self.assertIn("Page 1, Page 2", details)
+        self.assertIn("Status: Current", details)
 
 
 class RagPromptTests(unittest.TestCase):

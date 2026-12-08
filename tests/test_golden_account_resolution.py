@@ -274,12 +274,16 @@ class GoldenAccountResolutionTests(unittest.TestCase):
         generate.assert_not_called()
 
     def test_ui_displays_selected_account_in_compact_table(self):
-        context = customer_service.get_customer_context("C0002", "A00003")
+        context = customer_service.get_customer_context("C0002", "A00003", demo_role="Support User")
         result = DecisionResult(
             decision="HUMAN_REVIEW",
             reason_code="ELIGIBILITY_REVIEW_REQUIRED",
             answer="Review required.",
-            sources=[],
+            sources=[{
+                "source_type": "customer_context", "reference": "Account A00003",
+                "evidence_fields": ["Status", "Refund Policy"],
+                "model_context_fields": ["Account ID", "Product"],
+            }],
             next_step="Review evidence.",
             customer_context=context,
         )
@@ -314,7 +318,7 @@ class GoldenAccountResolutionTests(unittest.TestCase):
             for row in context_table.findall(".//tbody/tr")
         ]
         self.assertEqual(rows, [{
-            "Customer": "Customer Two",
+            "Customer": "Masked",
             "Segment": "Business",
             "Account": "A00003",
             "Status": "Active",
@@ -324,6 +328,8 @@ class GoldenAccountResolutionTests(unittest.TestCase):
             "SLA": "P2-4h",
         }])
         self.assertNotIn("A00002", [row["Account"] for row in rows])
+        self.assertIn("Decision evidence: Status, Refund Policy.", [item.value for item in app.caption])
+        self.assertIn("Fields supplied to the model: Account ID, Product.", [item.value for item in app.caption])
         headings = [element.value for element in app.subheader]
         self.assertEqual(
             headings[:3], ["Answer", "📚 References", "👤 Customer Snapshot"]
@@ -344,6 +350,8 @@ class GoldenAccountResolutionTests(unittest.TestCase):
                     "document_name": "01_Support_Policy.pdf",
                     "chunk_number": 7,
                     "chunk_id": "internal-id",
+                    "version": "4.1",
+                    "status": "CURRENT",
                 }],
                 next_step="Next action.",
             )
@@ -383,6 +391,8 @@ class GoldenAccountResolutionTests(unittest.TestCase):
             }
             self.assertIn(f"background:{colors[decision]}", rendered_html)
             self.assertEqual(app.get("download_button")[0].proto.label, "📄 Support Policy")
+            self.assertIn("Version: 4.1", rendered_html)
+            self.assertIn("Status: Current", rendered_html)
             self.assertNotIn("Chunk 7", "\n".join(element.value for element in app.markdown))
             rag_log.assert_called_once()
             decision_log.assert_called_once()

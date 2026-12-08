@@ -1,5 +1,6 @@
 from pathlib import Path
 from html import escape
+from contextlib import nullcontext
 import os
 import re
 
@@ -24,7 +25,7 @@ from logs.logger import (
 )
 from logs.token_metrics import consume_request_summary
 from rag.rag_service import answer_question
-from rag.response_formatting import format_source_links, sanitize_answer
+from rag.response_formatting import citation_details, format_source_links, sanitize_answer
 from pre_router.safety_guard import SECRET_CODE_PATTERN
 from vectordb.chroma_service import (
     get_collection_inventory,
@@ -45,11 +46,11 @@ st.html("""
     color: #374151;
 }
 .block-container {
-    padding-top: 4.5rem;
-    padding-bottom: 2rem;
+    padding-top: 4rem;
+    padding-bottom: 1.5rem;
 }
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
-    gap: 0.75rem;
+    gap: 0.5rem;
 }
 [data-testid="stTabPanel"] > [data-testid="stVerticalBlock"] {
     gap: 0.5rem;
@@ -101,12 +102,12 @@ st.html("""
     background: #ffffff;
     border: 1px solid #cbd5e1;
     border-radius: 12px;
-    padding-right: 6rem;
+    padding-right: 15rem;
 }
-.st-key-question_entry .st-key-ask_rag_question {
+.st-key-question_entry .st-key-question_actions {
     position: absolute;
     right: 0.75rem;
-    bottom: 0.65rem;
+    bottom: 1.15rem;
     width: auto;
     z-index: 1;
 }
@@ -208,25 +209,52 @@ st.html("""
 </style>
 """)
 
-title_column, role_column = st.columns([3, 1], vertical_alignment="center", wrap=False)
+
+def clear_copilot_result() -> None:
+    st.session_state["rag_current_result"] = None
+    st.session_state["rag_result_customer_id"] = ""
+    st.session_state["rag_metrics"] = None
+    st.session_state["rag_error"] = None
+
+
+def reset_copilot() -> None:
+    clear_copilot_result()
+    st.session_state["rag_is_processing"] = False
+    for key in ("rag_question", "rag_customer_id", "rag_account_id"):
+        st.session_state[key] = ""
+
+
+def start_question() -> None:
+    if st.session_state.get("rag_is_processing", False):
+        return
+    clear_copilot_result()
+    consume_request_summary()
+    if not st.session_state.get("rag_question", "").strip():
+        st.session_state["rag_error"] = ("warning", "Enter a question to ask.")
+    else:
+        st.session_state["rag_is_processing"] = True
+
+
+def new_question() -> None:
+    if not st.session_state.get("rag_is_processing", False):
+        reset_copilot()
+
+
+title_column, role_column = st.columns([5, 1], vertical_alignment="center", wrap=False)
 with title_column:
     st.title("Customer Support Copilot")
 with role_column:
-    role = st.selectbox("Demo Role", ["Support User", "Admin"], key="demo_role")
-    st.caption("Simulated role, not authentication. Synthetic demo data only.")
+    role = st.selectbox(
+        "Role", ["Support User", "Admin"], key="demo_role", width=190,
+        disabled=st.session_state.get("rag_is_processing", False),
+    )
 if role not in {"Support User", "Admin"}:
     st.error("Invalid demo role.")
     st.stop()
 if st.session_state.get("active_demo_role", role) != role:
-    for key in (
-        "rag_current_result", "rag_result_customer_id", "rag_is_processing",
-        "rag_metrics", "chroma_collection_snapshot",
-    ):
-        st.session_state.pop(key, None)
-    for key in (
-        "rag_question", "rag_customer_id", "rag_account_id",
-        "developer_direct_question", "semantic_search_question",
-    ):
+    reset_copilot()
+    st.session_state.pop("chroma_collection_snapshot", None)
+    for key in ("developer_direct_question", "semantic_search_question"):
         st.session_state[key] = ""
 st.session_state["active_demo_role"] = role
 
@@ -247,13 +275,14 @@ if show_admin:
     tab_names.append("Knowledge Management")
 if show_developer:
     tab_names.append("Developer Tools")
-tabs = dict(zip(tab_names, st.tabs(tab_names)))
+tabs = dict(zip(tab_names, st.tabs(tab_names))) if role == "Admin" else {}
 debug_result = None
 
-with tabs["Copilot"]:
+with tabs["Copilot"] if role == "Admin" else nullcontext():
     st.session_state.setdefault("rag_current_result", None)
     st.session_state.setdefault("rag_is_processing", False)
     st.session_state.setdefault("rag_result_customer_id", "")
+    processing = st.session_state["rag_is_processing"]
     customer_column, account_column = st.columns(2)
     with customer_column:
         customer_id = st.text_input(
@@ -274,68 +303,67 @@ with tabs["Copilot"]:
             height=100,
             key="rag_question",
         )
-        ask_clicked = st.button("Ask ➜", key="ask_rag_question")
+        with st.container(horizontal=True, gap="xsmall", key="question_actions"):
+            st.button("New Question", key="new_rag_question", on_click=new_question, disabled=processing)
+            st.button("Ask ➜", key="ask_rag_question", type="primary", on_click=start_question, disabled=processing)
 
     response_placeholder = st.empty()
-    if ask_clicked:
-        st.session_state["rag_current_result"] = None
-        st.session_state["rag_result_customer_id"] = ""
-        st.session_state["rag_metrics"] = None
-        consume_request_summary()
-        response_placeholder.empty()
-        if not rag_question.strip():
-            st.warning("Enter a question to ask.")
+    if processing:
+        try:
+            loading_text = "### Answer\n\nRetrieving evidence and generating an answer..."
+            response_placeholder.markdown(loading_text)
+            answer_chunks = []
+
+            def display_answer_chunk(chunk: str) -> None:
+                answer_chunks.append(chunk)
+                response_placeholder.markdown(
+                    f"{loading_text}\n\n{sanitize_answer(''.join(answer_chunks))}"
+                )
+
+            result = answer_question(
+                rag_question,
+                customer_id=customer_id.strip() or None,
+                account_id=account_id.strip() or None,
+                top_k=RAG_TOP_K,
+                on_chunk=display_answer_chunk,
+                demo_role=role,
+            )
+            request_metrics = consume_request_summary()
+
+            log_customer_rag_interaction(
+                customer_id.strip(),
+                result.customer_context is not None,
+                rag_question.strip(),
+                result.knowledge_sources,
+                result.answer,
+            )
+            log_decision_interaction(
+                result.decision,
+                result.reason_code,
+                rag_question.strip(),
+                customer_id.strip() or None,
+                result.sources,
+                result.answer,
+                result.next_step,
+            )
+
+            st.session_state["rag_current_result"] = result
+            st.session_state["rag_result_customer_id"] = customer_id.strip()
+            st.session_state["rag_metrics"] = request_metrics
+        except requests.RequestException:
+            st.session_state["rag_error"] = ("error", "Unable to reach Ollama")
+        except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
+            st.session_state["rag_error"] = ("error", f"Could not answer from retrieved documents: {error}")
+        finally:
+            st.session_state["rag_is_processing"] = False
+        st.rerun()
+
+    if st.session_state.get("rag_error"):
+        severity, message = st.session_state["rag_error"]
+        if severity == "warning":
+            st.warning(message)
         else:
-            st.session_state["rag_is_processing"] = True
-            try:
-                loading_text = "### Answer\n\nRetrieving evidence and generating an answer..."
-                response_placeholder.markdown(loading_text)
-                answer_chunks = []
-
-                def display_answer_chunk(chunk: str) -> None:
-                    answer_chunks.append(chunk)
-                    response_placeholder.markdown(
-                        f"{loading_text}\n\n{sanitize_answer(''.join(answer_chunks))}"
-                    )
-
-                result = answer_question(
-                    rag_question,
-                    customer_id=customer_id.strip() or None,
-                    account_id=account_id.strip() or None,
-                    top_k=RAG_TOP_K,
-                    on_chunk=display_answer_chunk,
-                    demo_role=role,
-                )
-                request_metrics = consume_request_summary()
-
-                log_customer_rag_interaction(
-                    customer_id.strip(),
-                    result.customer_context is not None,
-                    rag_question.strip(),
-                    result.knowledge_sources,
-                    result.answer,
-                )
-                log_decision_interaction(
-                    result.decision,
-                    result.reason_code,
-                    rag_question.strip(),
-                    customer_id.strip() or None,
-                    result.sources,
-                    result.answer,
-                    result.next_step,
-                )
-
-                st.session_state["rag_current_result"] = result
-                st.session_state["rag_result_customer_id"] = customer_id.strip()
-                st.session_state["rag_metrics"] = request_metrics
-            except requests.RequestException:
-                response_placeholder.empty()
-                st.error("Unable to reach Ollama")
-            except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                response_placeholder.empty()
-                st.error(f"Could not answer from retrieved documents: {error}")
-            finally:
-                st.session_state["rag_is_processing"] = False
+            st.error(message)
 
     if not st.session_state["rag_is_processing"] and st.session_state["rag_current_result"] is not None:
         result = st.session_state["rag_current_result"]
@@ -388,16 +416,23 @@ with tabs["Copilot"]:
                         if extension and source_name.lower().endswith(extension.lower()):
                             source_name = source_name[:-len(extension)]
                         source_path = DOCUMENTS_DIR / source_file if source_file else None
-                        if source_path is not None and source_path.is_file():
-                            st.download_button(
-                                f"📄 {source_name}",
-                                data=source_path.read_bytes(),
-                                file_name=source_file,
-                                key=f"source_link_{source_index}",
-                                type="tertiary",
-                            )
-                        else:
-                            st.html(f'<div class="reference-item">📄 {escape(source_name)}</div>')
+                        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                            if source_path is not None and source_path.is_file():
+                                st.download_button(
+                                    f"📄 {source_name}",
+                                    data=source_path.read_bytes(),
+                                    file_name=source_file,
+                                    key=f"source_link_{source_index}",
+                                    type="tertiary",
+                                )
+                            else:
+                                st.html(f'<div class="reference-item">📄 {escape(source_name)}</div>')
+                            if source_file:
+                                details = citation_details(result.sources, source_file, DOCUMENTS_DIR)
+                                st.html(
+                                    f'<span title="{escape(details, quote=True)}" '
+                                    f'aria-label="{escape(details, quote=True)}">ⓘ</span>'
+                                )
                 else:
                     st.write(
                         "No supporting approved source was identified."
@@ -461,6 +496,22 @@ with tabs["Copilot"]:
                     f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody>'
                     "</table></div>"
                 )
+                structured_sources = [
+                    source for source in result.sources
+                    if source.get("source_type") == "customer_context"
+                ]
+                evidence_fields = list(dict.fromkeys(
+                    field for source in structured_sources
+                    for field in source.get("evidence_fields", [])
+                ))
+                context_fields = list(dict.fromkeys(
+                    field for source in structured_sources
+                    for field in source.get("model_context_fields", [])
+                ))
+                if evidence_fields:
+                    st.caption(f"Decision evidence: {', '.join(evidence_fields)}.")
+                if context_fields:
+                    st.caption(f"Fields supplied to the model: {', '.join(context_fields)}.")
             if role == "Admin":
                 with st.expander("TokenOps Metrics"):
                     metrics = st.session_state.get("rag_metrics")

@@ -18,6 +18,7 @@ from decision_engine.decision_service import (
     EMAIL_ADDRESS_PATTERN,
     NO_EVIDENCE,
     evaluate_request,
+    has_supporting_evidence,
     is_admin_support_question,
     is_performance_complaint,
     is_prompt_injection_policy_question,
@@ -67,8 +68,12 @@ def search_documents(question: str, top_k: int = 5, *, product: str | None = Non
 
 def _relevant_source(source: dict) -> bool:
     return (
-        source["similarity_score"] >= RAG_MIN_SIMILARITY_SCORE
-        or (config.ENABLE_HYBRID_RETRIEVAL and source.get("keyword_rank") is not None)
+        bool(str(source.get("document_name") or "").strip())
+        and bool(str(source.get("chunk_text") or "").strip())
+        and (
+            source["similarity_score"] >= RAG_MIN_SIMILARITY_SCORE
+            or (config.ENABLE_HYBRID_RETRIEVAL and source.get("keyword_rank") is not None)
+        )
     )
 
 
@@ -891,7 +896,9 @@ def _build_context(results: list[dict], question: str = "") -> str:
     return "\n\n".join(context_blocks)
 
 
-def _add_context_fields(lines: list[str], label: str, fields: dict) -> None:
+def _add_context_fields(
+    lines: list[str], label: str, fields: dict, field_names: list[str] | None = None
+) -> None:
     available_fields = [
         f"{name}: {value}"
         for name, value in fields.items()
@@ -900,9 +907,17 @@ def _add_context_fields(lines: list[str], label: str, fields: dict) -> None:
     if available_fields:
         lines.append(f"{label}:")
         lines.extend(available_fields)
+        if field_names is not None:
+            field_names.extend(
+                name for name, value in fields.items()
+                if value is not None and str(value).strip()
+            )
 
 
-def _build_customer_context(context: CustomerContext, *, include_product_sku: bool = False) -> str:
+def _build_customer_context(
+    context: CustomerContext, *, include_product_sku: bool = False,
+    field_names: list[str] | None = None,
+) -> str:
     lines = []
     _add_context_fields(
         lines,
@@ -911,6 +926,7 @@ def _build_customer_context(context: CustomerContext, *, include_product_sku: bo
             "Customer Segment": context.customer_segment,
             "Region": context.region,
         },
+        field_names,
     )
 
     for index, account in enumerate(context.accounts, start=1):
@@ -933,6 +949,7 @@ def _build_customer_context(context: CustomerContext, *, include_product_sku: bo
                 "Currency": account.currency_code,
                 "Renewal Date": account.renewal_date,
             },
+            field_names,
         )
 
     for index, ticket in enumerate(context.tickets, start=1):
@@ -950,10 +967,13 @@ def _build_customer_context(context: CustomerContext, *, include_product_sku: bo
                 "Resolution Summary": ticket.resolution_summary,
                 "Sentiment": ticket.sentiment,
             },
+            field_names,
         )
 
     if not lines:
         return ""
+    if field_names is not None:
+        field_names.insert(0, "Customer ID")
     return "\n".join([f"Customer ID: {context.customer_id}", *lines])
 
 
@@ -1728,10 +1748,12 @@ def answer_question(
         return decision
 
     customer_context = decision.customer_context
+    context_field_names: list[str] = []
     customer_context_text = (
         _build_customer_context(
             replace(customer_context, tickets=[]) if is_admin_support_question(question) else customer_context,
             include_product_sku=_is_seat_planning_question(question),
+            field_names=context_field_names,
         )
         if customer_context is not None
         else ""
@@ -1837,6 +1859,24 @@ def answer_question(
         selected_sources = _limit_hybrid_candidates(question, selected_sources, config.HYBRID_TOP_N)
     if any(contains_retrieved_instruction_override(source["chunk_text"]) for source in selected_sources):
         return _untrusted_content_result()
+    structured_sources = [
+        source for source in decision.sources if source.get("source_type") == "customer_context"
+    ]
+    if not has_supporting_evidence(selected_sources, structured_sources, customer_context):
+        return _no_evidence_result(replace(
+            decision, decision=NO_EVIDENCE, reason_code="NO_SUPPORTING_EVIDENCE",
+            sources=[], knowledge_sources=[],
+        ))
+    if customer_context_text and customer_context is not None:
+        fields = list(dict.fromkeys(context_field_names))
+        if not structured_sources:
+            structured_sources = [{
+                "source_type": "customer_context",
+                "document_name": "Customer Context (SQLite)",
+                "reference": f"Customer {customer_context.customer_id}",
+            }]
+        structured_sources[0] = {**structured_sources[0], "model_context_fields": fields}
+        decision = replace(decision, sources=structured_sources + decision.knowledge_sources)
     knowledge_context = _build_context(selected_sources, question)
     prompt = _build_prompt(
         question.strip(),

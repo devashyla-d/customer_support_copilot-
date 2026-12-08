@@ -1,9 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
+import requests
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import logs.token_metrics as token_metrics
@@ -39,7 +42,10 @@ class DemoRoleTests(unittest.TestCase):
             app = self.app()
             self.assertFalse(app.exception)
             self.assertEqual(app.selectbox(key="demo_role").value, "Support User")
-            self.assertEqual([tab.label for tab in app.tabs], ["Copilot"])
+            self.assertEqual(app.selectbox(key="demo_role").label, "Role")
+            self.assertEqual(list(app.tabs), [])
+            self.assertFalse(any("Simulated role, not authentication" in item.value for item in app.caption))
+            self.assertEqual(app.text_area(key="rag_question").label, "How can I assist you today?")
             self.assertFalse(any(exp.label == "TokenOps Metrics" for exp in app.expander))
 
             app.selectbox(key="demo_role").select("Admin").run()
@@ -52,8 +58,138 @@ class DemoRoleTests(unittest.TestCase):
             app.button(key="index_chroma_embeddings").click()
             app.selectbox(key="demo_role").select("Support User").run()
             self.assertFalse(app.exception)
-            self.assertEqual([tab.label for tab in app.tabs], ["Copilot"])
+            self.assertEqual(list(app.tabs), [])
             index.assert_not_called()
+
+    def test_shared_demo_document_reference_is_available_to_both_roles(self):
+        documents = Path(self.directory.name) / "documents"
+        documents.mkdir()
+        (documents / "demo.txt").write_text("Shared demo evidence.", encoding="utf-8")
+        source = {
+            "document_name": "demo.txt", "chunk_text": "Shared demo evidence.",
+            "version": "1.0", "status": "CURRENT",
+        }
+        result = DecisionResult("RESPOND", "EVIDENCE_SUPPORTED", "Answer.", [source], "")
+        with (
+            patch.object(rag_service, "answer_question", return_value=result) as answer,
+            patch("ingestion.document_manager.DOCUMENTS_DIR", documents),
+        ):
+            for role in ("Support User", "Admin"):
+                with self.subTest(role=role):
+                    app = self.app()
+                    app.selectbox(key="demo_role").select(role).run()
+                    app.text_area(key="rag_question").set_value("Question")
+                    app.button(key="ask_rag_question").click().run()
+                    self.assertFalse(app.exception)
+                    self.assertEqual(app.get("download_button")[0].proto.label, "📄 demo")
+                    self.assertIn("Version: 1.0", "\n".join(item.value for item in app.html))
+                    self.assertEqual(answer.call_args.kwargs["demo_role"], role)
+
+    def test_consecutive_questions_and_reset_for_both_roles(self):
+        documents = Path(self.directory.name) / "documents"
+        documents.mkdir()
+        for account in ("A00001", "A00003"):
+            (documents / f"{account}.txt").write_text("Demo evidence.", encoding="utf-8")
+
+        calls = []
+
+        @token_metrics.track_request
+        def answer(question, **kwargs):
+            self.assertTrue(st.session_state["rag_is_processing"])
+            self.assertIsNone(st.session_state["rag_current_result"])
+            self.assertIsNone(st.session_state["rag_metrics"])
+            actions = {
+                call.kwargs.get("key"): call.kwargs
+                for call in button.call_args_list
+                if call.kwargs.get("key") in {"ask_rag_question", "new_rag_question"}
+            }
+            self.assertTrue(actions["ask_rag_question"]["disabled"])
+            self.assertTrue(actions["new_rag_question"]["disabled"])
+            actions["ask_rag_question"]["on_click"]()
+            actions["new_rag_question"]["on_click"]()
+            self.assertTrue(st.session_state["rag_is_processing"])
+            self.assertEqual(st.session_state["rag_question"], question)
+            calls.append((question, kwargs["customer_id"], kwargs["account_id"], kwargs["demo_role"]))
+            kwargs["on_chunk"]("Streamed answer.")
+            account = kwargs["account_id"]
+            context = SimpleNamespace(
+                customer_name=None, customer_segment="Demo", tickets=[],
+                accounts=[SimpleNamespace(
+                    account_id=account, account_status="Active", product_name="Demo Product",
+                    plan_tier="Standard", refund_policy_type="30-day", support_sla="Standard",
+                )],
+            )
+            source = {"document_name": f"{account}.txt", "version": "1", "status": "CURRENT"}
+            return DecisionResult(
+                "RESPOND", "EVIDENCE_SUPPORTED", f"Answer for {account}.", [source],
+                "Review evidence.", customer_context=context, knowledge_sources=[source],
+            )
+
+        with (
+            patch.object(rag_service, "answer_question", new=answer),
+            patch.object(st, "button", wraps=st.button) as button,
+            patch("ingestion.document_manager.DOCUMENTS_DIR", documents),
+        ):
+            for role in ("Support User", "Admin"):
+                with self.subTest(role=role):
+                    app = self.app()
+                    app.selectbox(key="demo_role").select(role).run()
+                    for question, customer, account in (
+                        ("First question", "C0001", "A00001"),
+                        ("Second question", "C0002", "A00003"),
+                    ):
+                        app.text_input(key="rag_customer_id").set_value(customer)
+                        app.text_input(key="rag_account_id").set_value(account)
+                        app.text_area(key="rag_question").set_value(question)
+                        app.button(key="ask_rag_question").click().run()
+                        self.assertFalse(app.exception)
+                        self.assertIn(f"Answer for {account}.", [item.value for item in app.markdown])
+                        self.assertEqual(app.get("download_button")[0].proto.label, f"📄 {account}")
+                        self.assertFalse(app.button(key="ask_rag_question").disabled)
+                        self.assertFalse(app.button(key="new_rag_question").disabled)
+                    self.assertNotIn("Answer for A00001.", [item.value for item in app.markdown])
+                    self.assertNotIn("A00001", "\n".join(item.value for item in app.html))
+                    app.button(key="new_rag_question").click().run()
+                    self.assertFalse(app.exception)
+                    self.assertEqual(app.selectbox(key="demo_role").value, role)
+                    self.assertEqual(app.text_input(key="rag_customer_id").value, "")
+                    self.assertEqual(app.text_input(key="rag_account_id").value, "")
+                    self.assertEqual(app.text_area(key="rag_question").value, "")
+                    self.assertIsNone(app.session_state["rag_current_result"])
+                    self.assertIsNone(app.session_state["rag_metrics"])
+                    self.assertEqual(list(app.get("download_button")), [])
+                    self.assertNotIn("Answer", [item.value for item in app.subheader])
+                    self.assertNotIn("👤 Customer Snapshot", [item.value for item in app.subheader])
+                    self.assertFalse(any(exp.label == "TokenOps Metrics" for exp in app.expander))
+        self.assertEqual(calls, [
+            (question, customer, account, role)
+            for role in ("Support User", "Admin")
+            for question, customer, account in (
+                ("First question", "C0001", "A00001"),
+                ("Second question", "C0002", "A00003"),
+            )
+        ])
+
+    def test_failed_submission_clears_previous_result_and_can_retry(self):
+        results = [
+            DecisionResult("RESPOND", "TEST", "First answer.", [], ""),
+            requests.ConnectionError("offline"),
+            DecisionResult("RESPOND", "TEST", "Retry answer.", [], ""),
+        ]
+        with patch.object(rag_service, "answer_question", side_effect=results) as answer:
+            app = self.app()
+            for question in ("First", "Second", "Retry"):
+                app.text_area(key="rag_question").set_value(question)
+                app.button(key="ask_rag_question").click().run()
+                self.assertFalse(app.exception)
+                self.assertFalse(app.button(key="ask_rag_question").disabled)
+                self.assertFalse(app.button(key="new_rag_question").disabled)
+                if question == "Second":
+                    self.assertEqual([item.value for item in app.error], ["Unable to reach Ollama"])
+                    self.assertIsNone(app.session_state["rag_current_result"])
+                    self.assertNotIn("First answer.", [item.value for item in app.markdown])
+            self.assertIn("Retry answer.", [item.value for item in app.markdown])
+            self.assertEqual(answer.call_count, 3)
 
     def test_admin_metrics_are_request_scoped_and_cleared_on_role_switch(self):
         @token_metrics.track_request

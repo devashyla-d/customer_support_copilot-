@@ -68,6 +68,23 @@ class DecisionServiceTests(unittest.TestCase):
         self.assert_decision(result, "NO_EVIDENCE", "NO_SUPPORTING_EVIDENCE")
         self.assertEqual(result.answer, "NO_EVIDENCE")
 
+    def test_empty_document_and_identifier_only_record_are_not_evidence(self):
+        context = make_customer_context(account_status=None, refund_policy_type=None)
+        for sources in ([], [make_source("")], [{**make_source(), "document_name": ""}]):
+            with self.subTest(sources=sources):
+                result = evaluate_request(
+                    "What support applies to this account?", "C0001", context, sources,
+                )
+                self.assert_decision(result, "NO_EVIDENCE", "NO_SUPPORTING_EVIDENCE")
+
+    def test_structured_record_with_a_field_can_support_response(self):
+        result = evaluate_request(
+            "What support applies to this account?", "C0001",
+            make_customer_context(), [],
+        )
+        self.assert_decision(result, "RESPOND", "EVIDENCE_SUPPORTED")
+        self.assertTrue(any(source["source_type"] == "customer_context" for source in result.sources))
+
     def test_customer_context_and_document_support_response(self):
         result = evaluate_request(
             "What refund policy applies to this customer?",

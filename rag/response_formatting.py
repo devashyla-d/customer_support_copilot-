@@ -1,5 +1,12 @@
 import re
+import logging
+from io import BytesIO
 from pathlib import Path
+from zipfile import BadZipFile
+
+from docx import Document
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 
 _DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
@@ -30,6 +37,8 @@ _BACKEND_TERMS = re.compile(
     re.IGNORECASE,
 )
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+_SECTION_HEADING = re.compile(r"^\s*\d+(?:\.\d+)*\.?\s+\S")
+logger = logging.getLogger(__name__)
 
 
 def display_document_name(document_name: str) -> str:
@@ -105,3 +114,69 @@ def format_source_links(sources: list[dict]) -> list[tuple[str, str | None]]:
 
 def format_source_names(sources: list[dict]) -> list[str]:
     return [name for name, _ in format_source_links(sources)]
+
+
+def citation_details(sources: list[dict], file_name: str, documents_dir: Path) -> str:
+    matching = [
+        source for source in sources
+        if source.get("source_type") != "customer_context"
+        and Path(str(source.get("document_name", ""))).name == file_name
+    ]
+    versions = {str(source["version"]) for source in matching if source.get("version")}
+    statuses = {str(source["status"]).upper() for source in matching if source.get("status")}
+    version = next(iter(versions)) if len(versions) == 1 else "Unavailable"
+    status = next(iter(statuses)) if len(statuses) == 1 else "Unavailable"
+    status = status.capitalize()
+
+    locations = []
+    path = documents_dir / Path(file_name).name
+    try:
+        if path.is_file() and path.suffix.lower() == ".pdf":
+            pages = [page.extract_text() or "" for page in PdfReader(path).pages]
+            text = "\n".join(pages)
+            spans = []
+            offset = 0
+            for number, page in enumerate(pages, start=1):
+                spans.append((offset, offset + len(page), f"Page {number}"))
+                offset += len(page) + 1
+            for source in matching:
+                excerpt = str(source.get("chunk_text") or "").strip()
+                if not excerpt or text.count(excerpt) != 1:
+                    continue
+                start = text.index(excerpt)
+                end = start + len(excerpt)
+                locations.extend(label for first, last, label in spans if start < last and end > first)
+        elif path.is_file() and path.suffix.lower() == ".docx":
+            document = Document(BytesIO(path.read_bytes()))
+            paragraphs = [paragraph.text for paragraph in document.paragraphs]
+            paragraph_text = "\n".join(paragraphs)
+            table_rows = [
+                "\t".join(cell.text for cell in row.cells)
+                for table in document.tables for row in table.rows
+            ]
+            text = "\n".join([*paragraphs, *table_rows])
+            headings = []
+            offset = 0
+            for paragraph in paragraphs:
+                if _SECTION_HEADING.match(paragraph):
+                    headings.append((offset, paragraph.strip()))
+                offset += len(paragraph) + 1
+            for source in matching:
+                excerpt = str(source.get("chunk_text") or "").strip()
+                if not excerpt or text.count(excerpt) != 1:
+                    continue
+                start = text.index(excerpt)
+                end = start + len(excerpt)
+                if end > len(paragraph_text):
+                    continue
+                preceding = [heading for position, heading in headings if position <= start]
+                if preceding:
+                    locations.append(f"Section {preceding[-1]}")
+                locations.extend(
+                    f"Section {heading}" for position, heading in headings if start < position < end
+                )
+    except (OSError, ValueError, PdfReadError, BadZipFile) as error:
+        logger.warning("Citation location could not be verified (%s).", type(error).__name__)
+
+    location = ", ".join(dict.fromkeys(locations)) if locations else "Unavailable"
+    return f"Version: {version}\nPage or section: {location}\nStatus: {status}"
