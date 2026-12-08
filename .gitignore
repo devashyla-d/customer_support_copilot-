@@ -3,3 +3,5 @@ __pycache__/
 *.py[cod]
 logs/run_log.csv
 logs/llm_diagnostics.jsonl
+logs/token_metrics.jsonl
+logs/pre_router_metrics.jsonl

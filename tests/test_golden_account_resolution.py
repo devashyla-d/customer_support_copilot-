@@ -4,6 +4,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import customer_service
 import config
@@ -302,11 +303,17 @@ class GoldenAccountResolutionTests(unittest.TestCase):
         self.assertFalse(app.exception)
         answer.assert_called_once()
         self.assertEqual(answer.call_args.kwargs["account_id"], "A00003")
-        context_table = next(
-            table.value for table in app.dataframe
-            if "Account" in table.value.columns
+        context_html = next(
+            element.value for element in app.html
+            if '<table class="context-table">' in element.value
         )
-        self.assertEqual(context_table.iloc[0].to_dict(), {
+        context_table = ElementTree.fromstring(context_html)
+        columns = ["".join(cell.itertext()) for cell in context_table.findall(".//thead/tr/th")]
+        rows = [
+            dict(zip(columns, ("".join(cell.itertext()) for cell in row.findall("td"))))
+            for row in context_table.findall(".//tbody/tr")
+        ]
+        self.assertEqual(rows, [{
             "Customer": "Customer Two",
             "Segment": "Business",
             "Account": "A00003",
@@ -315,11 +322,11 @@ class GoldenAccountResolutionTests(unittest.TestCase):
             "Plan Tier": "Standard",
             "Refund Policy": "30-day",
             "SLA": "P2-4h",
-        })
-        self.assertNotIn("A00002", context_table["Account"].tolist())
+        }])
+        self.assertNotIn("A00002", [row["Account"] for row in rows])
         headings = [element.value for element in app.subheader]
         self.assertEqual(
-            headings[:4], ["💬 Answer", "Decision Summary", "📚 References", "Customer Context"]
+            headings[:3], ["Answer", "📚 References", "👤 Customer Snapshot"]
         )
         self.assertEqual(len([h for h in headings if "Answer" in h]), 1)
 
@@ -358,6 +365,7 @@ class GoldenAccountResolutionTests(unittest.TestCase):
                     str(Path(__file__).resolve().parents[1] / "app.py"),
                     default_timeout=30,
                 ).run()
+                app.selectbox(key="demo_role").select("Admin").run()
                 app.text_area(key="rag_question").set_value("Question")
                 app.button(key="ask_rag_question").click().run()
 

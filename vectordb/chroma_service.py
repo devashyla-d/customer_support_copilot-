@@ -220,29 +220,43 @@ def get_collection_inventory(limit: int = 100) -> tuple[int, list[dict]]:
 	return total_count, records
 
 
-def search_documents(question: str, top_k: int = 5) -> list[dict]:
-	if not isinstance(question, str) or not question.strip():
-		raise ValueError("Enter a question to search.")
-	if top_k < 1:
-		raise ValueError("top_k must be at least 1.")
-
-	collection = initialize_collection()
-	collection_size = collection.count()
-	if collection_size == 0:
-		return []
-
+def _eligible_documents(question: str, product: str | None = None,
+						region: str | None = None, policy_id: str | None = None):
 	lifecycle = _document_lifecycle()
-	historical = _historical_query(question)
-	status_order = ("ARCHIVED", "CURRENT", "ACTIVE") if historical else ("CURRENT", "ACTIVE")
-	eligible = {
-		name: record for name, record in lifecycle.items()
-		if record["status"] in status_order
-	}
-	if not eligible:
-		logger.warning("No documents have an eligible lifecycle status for retrieval.")
-		return []
+	status_order = ("ARCHIVED", "CURRENT", "ACTIVE") if _historical_query(question) else ("CURRENT", "ACTIVE")
+	eligible = {name: record for name, record in lifecycle.items() if record["status"] in status_order}
+	if product or region or policy_id:
+		documents = pd.read_csv(DOCUMENT_REGISTRY_PATH, dtype=str, keep_default_na=False)
+		by_name = {row["file_name"]: row for row in documents.to_dict("records")}
+		def applicable(name):
+			record = by_name.get(name)
+			if record is None:
+				return False
+			for field, value, global_value in (
+				("product_scope", product, "all"),
+				("region_scope", region, "global"),
+				("policy_id", policy_id, ""),
+			):
+				if not value or field not in record:
+					continue
+				scopes = [part.strip().casefold() for part in record[field].split(";") if part.strip()]
+				normalized = value.strip().casefold()
+				if global_value and global_value in scopes:
+					continue
+				if field == "product_scope":
+					if any(re.search(r"(?<!\w)" + re.escape(scope) + r"(?!\w)", normalized) for scope in scopes):
+						continue
+				elif normalized in scopes:
+					continue
+				return False
+			return True
+		eligible = {name: record for name, record in eligible.items() if applicable(name)}
+	return eligible, status_order
 
-	question_embedding = generate_embedding(question.strip())
+
+def _vector_matches(collection, question_embedding, eligible, status_order, top_k):
+	collection_size = collection.count()
+	historical = status_order[0] == "ARCHIVED"
 	matches = []
 	for status in status_order:
 		names = [name for name, record in eligible.items() if record["status"] == status]
@@ -270,3 +284,23 @@ def search_documents(question: str, top_k: int = 5) -> list[dict]:
 				**eligible[metadata["document_name"]],
 			})
 	return matches[:top_k]
+
+
+def search_documents(question: str, top_k: int = 5, *, product: str | None = None,
+					 region: str | None = None, policy_id: str | None = None) -> list[dict]:
+	if not isinstance(question, str) or not question.strip():
+		raise ValueError("Enter a question to search.")
+	if top_k < 1:
+		raise ValueError("top_k must be at least 1.")
+
+	collection = initialize_collection()
+	collection_size = collection.count()
+	if collection_size == 0:
+		return []
+
+	eligible, status_order = _eligible_documents(question, product, region, policy_id)
+	if not eligible:
+		logger.warning("No documents have an eligible lifecycle status for retrieval.")
+		return []
+
+	return _vector_matches(collection, generate_embedding(question.strip()), eligible, status_order, top_k)

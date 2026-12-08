@@ -3,6 +3,7 @@ import json
 import requests
 
 from config import LLM_NUM_PREDICT, MODEL_NAME
+from logs.token_metrics import collect_ollama_metrics, track_llm_call
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
 STOP_SEQUENCES = ["User Question:", "Customer Question:"]
@@ -12,21 +13,23 @@ def generate_response(prompt, model=MODEL_NAME, *, metrics=None, extra_stop_sequ
     options = {"num_predict": LLM_NUM_PREDICT, "stop": [*STOP_SEQUENCES, *extra_stop_sequences]}
     if temperature is not None:
         options["temperature"] = temperature
-    response = requests.post(
-        OLLAMA_URL,
-        json={
-            "model": model,
-            "prompt": prompt,
-            "stream": False,
-            "options": options,
-        },
-        timeout=120,
-    )
-    response.raise_for_status()
-    result = response.json()
-    if metrics is not None:
-        metrics.update({key: result[key] for key in ("prompt_eval_count", "eval_count") if key in result})
-    return result["response"]
+    with track_llm_call("generation") as observed:
+        response = requests.post(
+            OLLAMA_URL,
+            json={
+                "model": model,
+                "prompt": prompt,
+                "stream": False,
+                "options": options,
+            },
+            timeout=120,
+        )
+        response.raise_for_status()
+        result = response.json()
+        collect_ollama_metrics(result, observed)
+        if metrics is not None:
+            collect_ollama_metrics(result, metrics)
+        return result["response"]
 
 
 def generate_response_stream(prompt, model=MODEL_NAME, *, metrics=None, extra_stop_sequences=(), temperature=None):
@@ -40,7 +43,7 @@ def generate_response_stream(prompt, model=MODEL_NAME, *, metrics=None, extra_st
         "options": options,
     }
 
-    with requests.post(
+    with track_llm_call("generation") as observed, requests.post(
         OLLAMA_URL,
         json=payload,
         stream=True,
@@ -52,8 +55,9 @@ def generate_response_stream(prompt, model=MODEL_NAME, *, metrics=None, extra_st
                 continue
 
             chunk = json.loads(line)
+            collect_ollama_metrics(chunk, observed)
             if metrics is not None:
-                metrics.update({key: chunk[key] for key in ("prompt_eval_count", "eval_count") if key in chunk})
+                collect_ollama_metrics(chunk, metrics)
             text = chunk.get("response", "")
             if text:
                 yield text

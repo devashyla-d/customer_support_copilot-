@@ -3,11 +3,16 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-import config
 from config import CUSTOMER_TICKET_CONTEXT_LIMIT
 
 
 DATABASE_PATH = Path(__file__).resolve().parent / "database" / "customer_support.db"
+
+# Synthetic demo grants, not identities or production authorization.
+DEMO_CUSTOMER_GRANTS = {
+    "Support User": frozenset({("C0001", "A00001"), ("C0002", "A00003")}),
+    "Admin": frozenset({("C0001", "A00001"), ("C0002", "A00003")}),
+}
 
 
 @dataclass(frozen=True)
@@ -61,8 +66,8 @@ class CustomerContext:
 CUSTOMER_CONTEXT_QUERY = """
 SELECT
     c.customer_id,
-    c.customer_name,
-    c.email_address,
+    CASE WHEN ? THEN c.customer_name ELSE NULL END AS customer_name,
+    NULL AS email_address,
     c.customer_segment,
     c.region,
     c.pii_classification,
@@ -85,9 +90,9 @@ SELECT
     e.admin_support_flag,
     e.support_region
 FROM customers AS c
-LEFT JOIN accounts AS a
+JOIN accounts AS a
     ON a.customer_id = c.customer_id
-    AND (? IS NULL OR UPPER(a.account_id) = UPPER(?))
+    AND UPPER(a.account_id) = UPPER(?)
 LEFT JOIN products AS p
     ON p.product_sku = a.product_sku
 LEFT JOIN entitlements AS e
@@ -105,29 +110,31 @@ SELECT
     channel,
     opened_at,
     ticket_status,
-    title,
-    resolution_summary,
+    NULL AS title,
+    NULL AS resolution_summary,
     sentiment
 FROM support_tickets
 WHERE customer_id = ?
-AND (? IS NULL OR UPPER(account_id) = UPPER(?))
+AND UPPER(account_id) = UPPER(?)
 ORDER BY opened_at DESC
 LIMIT ?
 """
 
 
-def customer_access_authorized(customer_ids: frozenset[str], account_ids: frozenset[str]) -> bool:
-    """Integrate trusted viewer role, support purpose, customer/account scope,
-    and PII field permissions here.
-
-    An absent account selection loads all accounts for the customer and must be
-    authorized accordingly. No viewer authorization provider is configured yet.
-    """
-    return not config.ENFORCE_CUSTOMER_AUTHORIZATION
+def customer_access_authorized(
+    customer_ids: frozenset[str], account_ids: frozenset[str], *, demo_role: str | None = None
+) -> bool:
+    """Authorize exactly one explicitly granted synthetic customer/account pair."""
+    grants = DEMO_CUSTOMER_GRANTS.get(demo_role, frozenset()) if demo_role else frozenset()
+    return (
+        len(customer_ids) == 1
+        and len(account_ids) == 1
+        and (next(iter(customer_ids)), next(iter(account_ids))) in grants
+    )
 
 
 def get_customer_context(
-    customer_id: str, account_id: str | None = None
+    customer_id: str, account_id: str | None = None, *, demo_role: str | None = None
 ) -> CustomerContext | None:
     """Return a customer and related account, product, entitlement, and ticket data."""
     if not isinstance(customer_id, str) or not customer_id.strip():
@@ -140,6 +147,7 @@ def get_customer_context(
     if not customer_access_authorized(
         frozenset({customer_id.strip().upper()}),
         frozenset({account_id.upper()} if account_id else ()),
+        demo_role=demo_role,
     ):
         raise PermissionError("Viewer authorization is required to access customer context.")
     if not DATABASE_PATH.is_file():
@@ -153,11 +161,13 @@ def get_customer_context(
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 CUSTOMER_CONTEXT_QUERY,
-                (account_id, account_id, customer_id.strip()),
+                (demo_role == "Admin", account_id, customer_id.strip().upper()),
             ).fetchall()
+            if not rows:
+                return None
             ticket_rows = connection.execute(
                 TICKET_CONTEXT_QUERY,
-                (customer_id.strip(), account_id, account_id, CUSTOMER_TICKET_CONTEXT_LIMIT),
+                (customer_id.strip().upper(), account_id, CUSTOMER_TICKET_CONTEXT_LIMIT),
             ).fetchall()
     except sqlite3.OperationalError as error:
         if "no such table" in str(error).lower():
@@ -166,9 +176,6 @@ def get_customer_context(
                 "Run database/load_data.py first."
             ) from error
         raise
-
-    if not rows:
-        return None
 
     customer_row = rows[0]
     accounts = [

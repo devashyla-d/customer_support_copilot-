@@ -31,3 +31,31 @@ These are scoring guidelines, not evidence that every possible phrasing is
 automatically recognized. Check the actual reason, answer, and evidence as well
 as the decision. Informational questions about a workflow can be answered from
 approved policy without performing the workflow.
+
+## Token and latency metrics
+
+Each `answer_question` request writes a `request_summary` record to
+`logs/token_metrics.jsonl`, including a request ID, routing mode, decisions,
+retrieval status, per-stage token counts, and latencies. Wall-clock latencies are
+in milliseconds; Ollama duration fields are in nanoseconds. Retrieval latency
+is the sum of all searches for that request.
+
+Skipped LLM stages report zero tokens. A call whose counts are unavailable
+reports `null`, and the request total is `null` if either stage total is unknown.
+This includes timeouts where the server may have consumed tokens.
+
+When the UI writes an existing decision CSV row, a separate `decision_log_link`
+record in the same JSONL file links its request ID to that row's timestamp and
+decision without changing the CSV schema. Filter on `record_type` to select
+request summaries. Developer direct Phi3 chat bypasses this request tracker.
+
+Request summaries include `cache_status`: `MISS` when eligible primary
+retrieval results are cached, `HIT` when they are reused, and `BYPASS` when
+the cache is not used. Skipped retrieval also records `BYPASS`. On a hit,
+`retrieval_executed` remains false unless another search runs, while retrieval
+latency includes cache-validation time. Multiple searches may contribute to
+that latency.
+
+Local Phi-3 inference through the configured Ollama endpoint has no per-token
+API fee. Hardware and electricity costs are not measured and are unavailable,
+not zero.

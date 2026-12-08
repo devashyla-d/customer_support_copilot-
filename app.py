@@ -7,8 +7,8 @@ import streamlit as st
 import requests
 import pandas as pd
 
-import config
 from config import MODEL_NAME, RAG_TOP_K
+from decision_engine.decision_service import requires_pii_access_review
 from embeddings.embedding_service import (
     generate_embeddings_for_document,
     get_embedding_inventory,
@@ -22,8 +22,10 @@ from logs.logger import (
     log_decision_interaction,
     log_interaction,
 )
+from logs.token_metrics import consume_request_summary
 from rag.rag_service import answer_question
 from rag.response_formatting import format_source_links, sanitize_answer
+from pre_router.safety_guard import SECRET_CODE_PATTERN
 from vectordb.chroma_service import (
     get_collection_inventory,
     index_embeddings,
@@ -206,7 +208,28 @@ st.html("""
 </style>
 """)
 
-st.title("Customer Support Copilot")
+title_column, role_column = st.columns([3, 1], vertical_alignment="center", wrap=False)
+with title_column:
+    st.title("Customer Support Copilot")
+with role_column:
+    role = st.selectbox("Demo Role", ["Support User", "Admin"], key="demo_role")
+    st.caption("Simulated role, not authentication. Synthetic demo data only.")
+if role not in {"Support User", "Admin"}:
+    st.error("Invalid demo role.")
+    st.stop()
+if st.session_state.get("active_demo_role", role) != role:
+    for key in (
+        "rag_current_result", "rag_result_customer_id", "rag_is_processing",
+        "rag_metrics", "chroma_collection_snapshot",
+    ):
+        st.session_state.pop(key, None)
+    for key in (
+        "rag_question", "rag_customer_id", "rag_account_id",
+        "developer_direct_question", "semantic_search_question",
+    ):
+        st.session_state[key] = ""
+st.session_state["active_demo_role"] = role
+
 prompt_file = Path(__file__).resolve().parent / "prompts" / "system_prompt.txt"
 system_prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.is_file() else ""
 
@@ -217,8 +240,8 @@ def tab_enabled(name: str) -> bool:
     return value == "true"
 
 
-show_admin = tab_enabled("COPILOT_SHOW_ADMIN")
-show_developer = tab_enabled("COPILOT_SHOW_DEVELOPER")
+show_admin = role == "Admin" and tab_enabled("COPILOT_SHOW_ADMIN")
+show_developer = role == "Admin" and tab_enabled("COPILOT_SHOW_DEVELOPER")
 tab_names = ["Copilot"]
 if show_admin:
     tab_names.append("Knowledge Management")
@@ -231,14 +254,6 @@ with tabs["Copilot"]:
     st.session_state.setdefault("rag_current_result", None)
     st.session_state.setdefault("rag_is_processing", False)
     st.session_state.setdefault("rag_result_customer_id", "")
-    if (
-        not config.ENFORCE_CUSTOMER_AUTHORIZATION
-        and st.session_state["rag_current_result"] is not None
-        and st.session_state["rag_current_result"].reason_code == "CUSTOMER_ACCESS_AUTHORIZATION_REQUIRED"
-    ):
-        st.session_state["rag_current_result"] = None
-        st.session_state["rag_result_customer_id"] = ""
-
     customer_column, account_column = st.columns(2)
     with customer_column:
         customer_id = st.text_input(
@@ -249,7 +264,7 @@ with tabs["Copilot"]:
     with account_column:
         account_id = st.text_input(
             "Account ID (Optional)",
-            help="Provide an account ID when the customer has more than one account.",
+            help="Customer-specific access requires an explicitly authorized account ID.",
             key="rag_account_id",
         )
     with st.container(key="question_entry"):
@@ -265,6 +280,8 @@ with tabs["Copilot"]:
     if ask_clicked:
         st.session_state["rag_current_result"] = None
         st.session_state["rag_result_customer_id"] = ""
+        st.session_state["rag_metrics"] = None
+        consume_request_summary()
         response_placeholder.empty()
         if not rag_question.strip():
             st.warning("Enter a question to ask.")
@@ -287,7 +304,9 @@ with tabs["Copilot"]:
                     account_id=account_id.strip() or None,
                     top_k=RAG_TOP_K,
                     on_chunk=display_answer_chunk,
+                    demo_role=role,
                 )
+                request_metrics = consume_request_summary()
 
                 log_customer_rag_interaction(
                     customer_id.strip(),
@@ -308,6 +327,7 @@ with tabs["Copilot"]:
 
                 st.session_state["rag_current_result"] = result
                 st.session_state["rag_result_customer_id"] = customer_id.strip()
+                st.session_state["rag_metrics"] = request_metrics
             except requests.RequestException:
                 response_placeholder.empty()
                 st.error("Unable to reach Ollama")
@@ -405,7 +425,7 @@ with tabs["Copilot"]:
                 accounts = context.accounts or [None]
                 account_rows = [
                     {
-                        "Customer": context.customer_name or "Not available",
+                        "Customer": context.customer_name or "Masked",
                         "Segment": context.customer_segment or "Not available",
                         "Account": account.account_id if account else "Not available",
                         "Status": (account.account_status or "Not available") if account else "Not available",
@@ -441,6 +461,55 @@ with tabs["Copilot"]:
                     f'<thead><tr>{headings}</tr></thead><tbody>{"".join(rows)}</tbody>'
                     "</table></div>"
                 )
+            if role == "Admin":
+                with st.expander("TokenOps Metrics"):
+                    metrics = st.session_state.get("rag_metrics")
+                    if metrics is None:
+                        st.caption("Metrics are unavailable for this request.")
+                    else:
+                        def metric_value(key: str) -> str:
+                            value = metrics.get(key)
+                            return str(value) if value is not None else "Unavailable"
+
+                        def latency_seconds(key: str) -> str:
+                            value = metrics.get(key)
+                            return f"{value / 1000:.2f}" if value is not None else "Unavailable"
+
+                        st.caption(f"Retrieval: {'Yes' if metrics['retrieval_executed'] else 'No'}")
+                        st.table(
+                            pd.DataFrame([
+                                {
+                                    "Stage": "Pre-router",
+                                    "Prompt tokens": metric_value("pre_router_prompt_tokens"),
+                                    "Completion tokens": metric_value("pre_router_completion_tokens"),
+                                    "Total tokens": metric_value("pre_router_total_tokens"),
+                                    "Latency (s)": latency_seconds("pre_router_latency_ms"),
+                                },
+                                {
+                                    "Stage": "Retrieval",
+                                    "Prompt tokens": "—",
+                                    "Completion tokens": "—",
+                                    "Total tokens": "—",
+                                    "Latency (s)": latency_seconds("retrieval_latency_ms"),
+                                },
+                                {
+                                    "Stage": "Generation",
+                                    "Prompt tokens": metric_value("generation_prompt_tokens"),
+                                    "Completion tokens": metric_value("generation_completion_tokens"),
+                                    "Total tokens": metric_value("generation_total_tokens"),
+                                    "Latency (s)": latency_seconds("generation_latency_ms"),
+                                },
+                                {
+                                    "Stage": "Request total",
+                                    "Prompt tokens": "—",
+                                    "Completion tokens": "—",
+                                    "Total tokens": metric_value("total_llm_tokens"),
+                                    "Latency (s)": latency_seconds("total_request_latency_ms"),
+                                },
+                            ]),
+                            hide_index=True,
+                            alt="Token usage and latency by request stage",
+                        )
         debug_result = result
 
 if show_admin:
@@ -502,6 +571,12 @@ if show_developer:
             if st.button("Send directly to Phi3", key="direct_phi3_submit"):
                 if not direct_question.strip():
                     st.warning("Enter a question to ask Phi3.")
+                elif (
+                    requires_pii_access_review(direct_question)
+                    or SECRET_CODE_PATTERN.search(direct_question)
+                    or re.search(r"\b[AC]\d{4,}\b", direct_question, re.IGNORECASE)
+                ):
+                    st.warning("Direct model testing does not accept customer identifiers, PII requests, or recovery codes.")
                 else:
                     direct_prompt = (
                         f"{system_prompt.strip()}\n\nCustomer Question:\n\n"

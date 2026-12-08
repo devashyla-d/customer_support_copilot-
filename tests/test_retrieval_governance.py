@@ -1,12 +1,15 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import chromadb
 
 import vectordb.chroma_service as chroma
+import vectordb.hybrid_search as hybrid_search
 import rag.rag_service as rag_service
+from pre_router.models import PreRouteDecision
 
 
 class RetrievalGovernanceTests(unittest.TestCase):
@@ -50,6 +53,15 @@ class RetrievalGovernanceTests(unittest.TestCase):
             ("generate_embedding", lambda text: [1.0, 0.0]),
         ):
             p = patch.object(chroma, attribute, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for attribute, value in (
+            ("generate_embedding", lambda text: [1.0, 0.0]),
+            ("_get_reranker", lambda: SimpleNamespace(
+                predict=lambda pairs, show_progress_bar: [1.0] * len(pairs)
+            )),
+        ):
+            p = patch.object(hybrid_search, attribute, value)
             p.start()
             self.addCleanup(p.stop)
 
@@ -105,6 +117,18 @@ class RetrievalGovernanceTests(unittest.TestCase):
         with patch.object(rag_service, "generate_response", return_value="The old policy allowed 40%."):
             result = rag_service.answer_question("What did the old policy allow?")
         self.assertEqual(result.decision, "RESPOND")
+        self.assertIn("superseded", result.answer)
+        self.assertIn("must not be used for current decisions", result.answer)
+
+    def test_historical_clarification_uses_archived_retrieval(self):
+        with (
+            patch.object(rag_service, "evaluate_pre_route",
+                         return_value=PreRouteDecision("CLARIFY", "MISSING_POLICY", False, 0.9)),
+            patch.object(rag_service, "generate_response", return_value="The old policy allowed 40%."),
+        ):
+            result = rag_service.answer_question("What did the old policy allow?")
+        self.assertEqual(result.decision, "RESPOND")
+        self.assertEqual(result.knowledge_sources[0]["status"], "ARCHIVED")
         self.assertIn("superseded", result.answer)
         self.assertIn("must not be used for current decisions", result.answer)
 

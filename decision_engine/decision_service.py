@@ -537,10 +537,16 @@ def evaluate_request(
     )
     if escalation_reason:
         if escalation_reason == "ADMIN_OWNERSHIP_REVIEW":
+            approval_guidance = (
+                "Changing the primary administrator requires authenticated approval from the "
+                "existing authorized administrator or the documented account-recovery process."
+                if re.search(r"\bprimary[\s-]+admin(?:istrator)?\b", question, re.IGNORECASE)
+                else "Use the approved administrator approval or account-recovery process."
+            )
             return _result(
                 "ESCALATE", escalation_reason,
                 "An account ID alone does not authorize an administrator ownership change. "
-                "Use the approved administrator approval or account-recovery process.",
+                + approval_guidance,
                 "Route the request through the security and account-recovery workflow.",
                 None if ambiguous_accounts else customer_context,
                 normalized_knowledge_sources,
